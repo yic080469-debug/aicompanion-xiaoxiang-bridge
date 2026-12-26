@@ -22,7 +22,9 @@
   ],
   "client": [
     "HudOverlayOffsetMixin",
-    "AiDialogScreenMixin"
+    "AiDialogScreenMixin",
+    "RadialInteractionScreenMixin",
+    "AiPlayerCushionRenderMixin"
   ],
   "injectors": {
     "defaultRequire": 1

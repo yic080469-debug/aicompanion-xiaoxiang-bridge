@@ -1,7 +1,9 @@
 package com.aicompanion.xiaoxiang.mixin;
 
+import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.llm.AiDecision;
 import com.aicompanion.llm.OfflineRuleBrain;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangRuleMatcher;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -20,6 +22,15 @@ public abstract class OfflineRuleBrainMixin {
             boolean zh,
             CallbackInfoReturnable<AiDecision> cir) {
         try {
+            if (XiaoxiangLlmThrottle.isInternalAutonomousPrompt(playerInput)) {
+                // Never let vanilla OfflineRuleBrain mis-match system prompt words (e.g. "回家") and abort cultivation!
+                cir.setReturnValue(new AiDecision(
+                        "",
+                        AiActionCommand.of(AiActionCommand.ActionType.CHAT_ONLY),
+                        true,
+                        errorSummary));
+                return;
+            }
             AiDecision matched = XiaoxiangRuleMatcher.match(playerInput, errorSummary, zh);
             if (matched != null) {
                 cir.setReturnValue(matched);

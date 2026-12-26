@@ -8,6 +8,7 @@ import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
 import java.util.UUID;
 import net.minecraft.network.chat.Component;
@@ -72,6 +73,44 @@ public abstract class AiCompanionManagerVisualsMixin {
             CallbackInfo ci) {
         try {
             ProtectedBlockStore.handleChatProhibition(player, message);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(
+            method = "startTurn(Lcom/aicompanion/entity/AiCompanionManager$WorldRuntime;Lnet/minecraft/server/level/ServerPlayer;Lcom/aicompanion/entity/CompanionAgent;Ljava/lang/String;ZZZZZ)V",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void xx$throttleAutonomousTurns(
+            @Coerce Object world,
+            ServerPlayer owner,
+            CompanionAgent companion,
+            String input,
+            boolean publicChat,
+            boolean autonomous,
+            boolean silent,
+            boolean allowVision,
+            boolean fromBanter,
+            CallbackInfo ci) {
+        try {
+            if (autonomous && XiaoxiangLlmThrottle.shouldSuppressAutonomousTurn(companion, true)) {
+                ci.cancel();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(method = "maybeTriggerTeammateBanter", at = @At("HEAD"), cancellable = true)
+    private void xx$throttleTeammateBanter(
+            @Coerce Object world,
+            ServerPlayer owner,
+            CompanionAgent speaker,
+            String replyText,
+            CallbackInfo ci) {
+        try {
+            if (XiaoxiangLlmThrottle.shouldSuppressBanter()) {
+                ci.cancel();
+            }
         } catch (Throwable ignored) {
         }
     }
