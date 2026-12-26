@@ -117,6 +117,9 @@ public final class XiaoxiangSensoryBridge {
             lines.add(sanitize((zh ? "[修仙物资与炼丹参考] " : "[Cultivation Supplies & Alchemy] ") + supplyAndRecipes));
         }
 
+        // 5. Persistent protected-block redline (never scrolled out of chat window)
+        lines.add(sanitize(ProtectedBlockStore.formatPromptLine(zh)));
+
         return lines;
     }
 

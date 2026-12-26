@@ -17,6 +17,7 @@ public final class XiaoxiangPromptGuide {
             - "xx:autobuild"：使用背包材料自动补全附近未搭完的炼丹炉或炼器炉。
             - "xx:inspect"：向队友汇报双方修仙境界、灵气与附近修仙设施。
             - 维度适应：若当前处于地府(difu)、洞天、宗门秘境、星穹或下界等非主世界维度，或附近没有原木时，不要反复说"先伐木筑基/砍原木"，改为护卫道友(DEFEND_PLAYER)、跟随探索(FOLLOW_PLAYER/WANDER_EXPLORE)或打坐修炼(xx:meditate)；正在延续同一行动时请把 replyText 留空 ""，不要重复相似台词。
+            - 禁挖保护红线：严格遵守 [严禁挖掘/破坏的保护方块] 列表，绝不对保护名单内的方块（例如洞府地板的紫水晶块、蒲团、阵盘、丹炉、箱子等）发出 MINE_BLOCK 指令，也不要提议去挖它们。
             """;
 
     private static final String GUIDE_EN = """
@@ -33,6 +34,7 @@ public final class XiaoxiangPromptGuide {
             - "xx:autobuild": auto-complete a nearby incomplete Alchemy or Refining Furnace from bag materials.
             - "xx:inspect": report cultivation stats and nearby cultivation facilities.
             - Realm awareness: in non-overworld realms (difu, secret realms, dongtian, nether) or when no vanilla logs are nearby, do NOT keep trying to chop wood; guard (DEFEND_PLAYER), follow/explore, or meditate (xx:meditate), and keep replyText "" instead of repeating the same line.
+            - Protected blocks redline: strictly obey [Protected Blocks - DO NOT MINE]; never issue MINE_BLOCK for protected blocks (such as amethyst base floors, cushions, formations, furnaces, chests) or suggest mining them.
             """;
 
     private XiaoxiangPromptGuide() {

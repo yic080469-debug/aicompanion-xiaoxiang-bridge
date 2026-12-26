@@ -7,6 +7,7 @@ import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
+import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
 import java.util.UUID;
 import net.minecraft.network.chat.Component;
@@ -60,5 +61,18 @@ public abstract class AiCompanionManagerVisualsMixin {
         }
         CultivationCompanionGuards.sanitizeRevivedAiPlayer(spawned, "spawn-return");
         CultivationCompanionGuards.ensureOriginInitialized(spawned);
+    }
+
+    @Inject(method = "requestChat", at = @At("HEAD"))
+    private void xx$interceptBlockProhibitionChat(
+            ServerPlayer player,
+            String message,
+            boolean publicChat,
+            int targetEntityId,
+            CallbackInfo ci) {
+        try {
+            ProtectedBlockStore.handleChatProhibition(player, message);
+        } catch (Throwable ignored) {
+        }
     }
 }

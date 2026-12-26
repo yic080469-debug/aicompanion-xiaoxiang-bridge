@@ -1,6 +1,7 @@
 package com.aicompanion.xiaoxiang;
 
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
+import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangAiCommands;
 import com.aicompanion.xiaoxiang.client.XiaoxiangClientHooks;
 import com.aicompanion.xiaoxiang.inventory.XiaoxiangMenus;
@@ -25,6 +26,7 @@ public final class AiCompanionXiaoxiangMod {
         XiaoxiangMenus.register(modBus);
         XiaoxiangNetwork.register();
         MinecraftForge.EVENT_BUS.register(CompanionRosterStore.class);
+        MinecraftForge.EVENT_BUS.register(ProtectedBlockStore.class);
         MinecraftForge.EVENT_BUS.register(CultivationCompanionGuards.class);
         MinecraftForge.EVENT_BUS.register(XiaoxiangAiCommands.class);
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> XiaoxiangClientHooks.registerClientEvents(modBus));

@@ -141,6 +141,50 @@ public final class XiaoxiangAiCommands {
                                 .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), 64))
                                 .then(Commands.argument("radius", IntegerArgumentType.integer(4, 256))
                                         .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), IntegerArgumentType.getInteger(ctx, "radius")))))
+                        .then(Commands.literal("protect")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    player.sendSystemMessage(Component.literal(
+                                            "[AI保护] 当前永久禁挖名单：" + ProtectedBlockStore.formatListForPlayer()
+                                                    + "（可用 /xxai protect <方块名> 添加，/xxai allow <方块名|all> 解除，或在聊天框直接说「别挖XX」）")
+                                            .withStyle(ChatFormatting.AQUA));
+                                    return 1;
+                                })
+                                .then(Commands.argument("block", StringArgumentType.greedyString()).executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    String added = ProtectedBlockStore.addEntry(StringArgumentType.getString(ctx, "block"));
+                                    if (added.isEmpty()) {
+                                        player.sendSystemMessage(Component.literal("[AI保护] 请输入要保护的方块名（例如 /xxai protect 紫水晶）。")
+                                                .withStyle(ChatFormatting.YELLOW));
+                                        return 0;
+                                    }
+                                    int stopped = ProtectedBlockStore.cancelProtectedMiningForOwner(player);
+                                    String extra = stopped > 0 ? "，并已叫停 " + stopped + " 位伙伴的挖掘任务" : "";
+                                    player.sendSystemMessage(Component.literal(
+                                            "[AI保护] 已永久禁挖「" + ProtectedBlockStore.displayEntryLabel(added) + "」" + extra + "！当前名单："
+                                                    + ProtectedBlockStore.formatListForPlayer())
+                                            .withStyle(ChatFormatting.GREEN));
+                                    return 1;
+                                })))
+                        .then(Commands.literal("allow")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    player.sendSystemMessage(Component.literal(
+                                            "[AI保护] 用法：/xxai allow <方块名> 或 /xxai allow all。当前名单："
+                                                    + ProtectedBlockStore.formatListForPlayer())
+                                            .withStyle(ChatFormatting.YELLOW));
+                                    return 1;
+                                })
+                                .then(Commands.argument("block", StringArgumentType.greedyString()).executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    String query = StringArgumentType.getString(ctx, "block");
+                                    boolean removed = ProtectedBlockStore.removeEntry(query);
+                                    player.sendSystemMessage(Component.literal(removed
+                                            ? "[AI保护] 已解除禁挖「" + query.strip() + "」。当前名单：" + ProtectedBlockStore.formatListForPlayer()
+                                            : "[AI保护] 保护名单中未找到「" + query.strip() + "」。当前名单：" + ProtectedBlockStore.formatListForPlayer())
+                                            .withStyle(removed ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+                                    return removed ? 1 : 0;
+                                })))
         );
     }
 

@@ -9,7 +9,8 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
 ### 1. Cultivation World Integration
 - **Ambient Qi Density, Cushion Meditation & Tribulation Care (`XiaoxiangActionHandler`, `CushionMountGuardMixin`)**:
   - `xx:meditate` / `xx:meditate:stop` — Evaluates live ambient spirit Qi (`NaturalQiSpawner.localReading`), finds (or places from bag) the highest-Qi unoccupied `CushionBlock` (蒲团), mounts a real `SeatEntity` for full native meditation bonuses (`+10` attract range & `+10` efficiency), and cleanly dismounts on stop/combat/teleport.
-  - `xx:breakthrough` — Prefers sitting on an unoccupied cushion, auto-consumes matching breakthrough pills from inventory when needed, reports missing requirements, and stays anchored with automatic bastion-shield activation & healing care throughout heavenly tribulation waves.
+  - `xx:breakthrough` — Prefers sitting on an unoccupied cushion, auto-consumes matching breakthrough pills (`聚气丹`/`筑基丹`/`结丹丹` etc.) from inventory when hidden-root locked or below safe odds, reports missing requirements & live success/pity odds directly to owner chat, and stays anchored with automatic bastion-shield activation & healing care throughout heavenly tribulation waves.
+  - **Autonomous Breakthroughs (`CultivationCompanionGuards`, `XiaoxiangActionHandler`)**: When a companion's cultivation reaches 100%, minor realm breakthroughs trigger automatically (and resume cushion meditation afterward); major realm tribulations trigger automatically once odds are safe (≥ 60%), or proactively remind the owner with exact required pills and live probability.
   - `xx:study` — Automatically equips starter technique (`BASIC_MIND`) and studies `TechniqueBookItem`, `SpellBookItem`, `CustomSpellBookItem`, `RefiningBlueprintItem`, and `RuneInsightItem` from the companion's backpack.
   - `xx:refine` / `xx:refine:<pill>` / `xx:refine:collect` — Collect pills, supply spirit stones, load ingredients, and start alchemy refining.
   - `xx:talisman` / `xx:talisman:<type>` — Replenish paper/cinnabar and craft talismans at a Talisman Table.
@@ -25,7 +26,7 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
 - **Drag-and-Drop Companion Equipment Screen (`CompanionEquipmentMenu` / `CompanionEquipmentScreen`)**:
   - Live Minecraft container menu to inspect and swap BOTH **6 vanilla slots** (Helmet, Chestplate, Leggings, Boots, Mainhand, Offhand) AND **14 Xiaoxiang Cultivation equipment slots** (4 Treasures, 8 Accessories/Tokens, 1 Natal Treasure, 1 Storage Bag) directly with your own inventory, with Shift-click routing, unlock-state indicators, tooltips, and 1-click **Auto-Equip Best**.
 - **Cultivation & Technique Loadout Panel (`CompanionRosterScreen`)**:
-  - Visual realm progress & Qi bars, live ambient Qi density & cushion/tribulation status, equipment summary, 8 one-click cultivation buttons, paginated technique manager (left-click to equip/promote to main technique, Shift+click to unequip), and clickable spell casting.
+  - Visual realm progress & Qi bars, live breakthrough success rate & blocker/pill hints (e.g., hidden spirit root lock warnings), live ambient Qi density & cushion/tribulation status, equipment summary, 8 one-click cultivation buttons, paginated technique manager (left-click to equip/promote to main technique, Shift+click to unequip), and clickable spell casting.
 - **Direct Teleport, Revive & Roster Manager (`CompanionRosterScreen`, `AiDialogScreenMixin`)**:
   - Quick toolbar inside AI Companion's `F6` dialog screen (`到我身边` / `查看装备` / `修仙面板` / `人员管理` / `打开背包`) plus Pause menu shortcut (`伙伴人员管理`).
   - Manage up to 12 companions: 1-click **Add New Companion** (reusing primary API or custom API, 12 core 3D anime skins, custom names, role presets), 1-click **Teleport / Revive**, sleep/wake, edit, and remove.
@@ -36,6 +37,9 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
   - Intercepts lethal blows with a cultivation guardian-talisman rescue (full HP, brief invulnerability/resistance, safe recall beside owner, preserving inventory & cultivation; cleanly interrupts active tribulations if overwhelmed).
 - **Bidirectional Friendly-Fire Immunity**: Owner, AI companions, and sibling AI companions cannot accidentally damage each other via melee, spells, projectiles, or explosions.
 - **Cross-Dimension Follow & Difu/Soul-State Guards (`SoulStateGuardMixin`, `DifuTransferGuardMixin`)**: Prevents difu/soul-state recall loops and automatically pulls owned AI companions across cultivation dimensions.
+- **Persistent Block Protection & Chat Prohibitions (`ProtectedBlockStore`, `AiActionExecutorMixin`, `TerrainNavigationHelperMixin`)**:
+  - Persists forbidden blocks per world in `<world>/aicompanion/xiaoxiang_protected_blocks.json` (defaults to protecting amethyst blocks plus built-in protection for cushions, formations, furnaces, talisman tables, chests, beds, and doors).
+  - Recognizes natural Chinese/English chat prohibitions (`别挖紫水晶`, `别拆地板`, `可以挖紫水晶了`, `don't mine amethyst`) in both public chat and the `F6` dialog, immediately interrupts active mining across all owned companions, injects the redline into every LLM sensory turn so it never scrolls out of the 12-line chat window, and hard-blocks execution across `mine`, `findMiningTarget`, `matchesBlock`, `stepExploreMining`, and unstuck navigation clearing.
 - **Origin, StarterKit, PlayerRevive & Formation Guards**: Automatically initializes cultivation identity/spirit root, prevents `PlayerRevive` bleeding locks (`PlayerReviveGuardMixin`), allows passing owner's sect protection domes (`FormationPassageMixin`), and offsets HUD overlays to avoid colliding with minimaps and custom health/XP bars (`HudOverlayOffsetMixin`).
 
 ## Commands
@@ -43,6 +47,8 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
 - `/xxai cult` — Open the Cultivation & Technique Loadout panel directly.
 - `/xxai equip [name]` — Open the live drag-and-drop Companion Equipment & Cultivation Gear screen.
 - `/xxai qi` — Inspect local ambient spirit Qi density, nearby cushions, and companions' Qi absorption efficiency.
+- `/xxai protect [block]` — View or add blocks to the permanent AI no-mine protection list.
+- `/xxai allow <block|all>` — Remove blocks from the permanent AI no-mine protection list.
 - `/xxai revive` — Purge any dead companion state, revive all enabled companions at full HP, and recall them to your side.
 - `/xxai tp [name]` or `/xxai recall` — Teleport active companions directly to your side.
 - `/xxai study` — Trigger immediate studying of cultivation manuals/scrolls in companions' backpacks.

@@ -3,16 +3,22 @@ package com.aicompanion.xiaoxiang.mixin;
 import com.aicompanion.entity.AiActionExecutor;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
+import com.aicompanion.util.AiLocale;
+import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatBridge;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = AiActionExecutor.class, remap = false)
 public abstract class AiActionExecutorMixin {
@@ -29,7 +35,26 @@ public abstract class AiActionExecutorMixin {
     private LivingEntity enemy;
 
     @Shadow
+    private BlockPos miningPosition;
+
+    @Shadow
+    private BlockPos exploreMinePos;
+
+    @Shadow
+    private Set<BlockPos> skippedMineTargets;
+
+    @Shadow
     private void finish() {
+        throw new AssertionError();
+    }
+
+    @Shadow
+    private void clearMiningTarget() {
+        throw new AssertionError();
+    }
+
+    @Shadow
+    private void resetMiningProgress() {
         throw new AssertionError();
     }
 
@@ -44,6 +69,65 @@ public abstract class AiActionExecutorMixin {
             XiaoxiangActionHandler.handleError(this.companion, error, this::finish);
         }
         ci.cancel();
+    }
+
+    @Inject(method = "matchesBlock", at = @At("HEAD"), cancellable = true)
+    private void xx$excludeProtectedBlocksFromMatch(BlockState state, CallbackInfoReturnable<Boolean> cir) {
+        if (ProtectedBlockStore.isProtected(state, null, null)) {
+            cir.setReturnValue(false);
+        }
+    }
+
+    @Inject(method = "findMiningTarget", at = @At("RETURN"), cancellable = true)
+    private void xx$filterProtectedMiningTarget(
+            ServerLevel level, ServerPlayer owner, CallbackInfoReturnable<BlockPos> cir) {
+        BlockPos found = cir.getReturnValue();
+        if (found != null && level != null && ProtectedBlockStore.isProtected(level.getBlockState(found), found, level)) {
+            this.skippedMineTargets.add(found.immutable());
+            if (found.equals(this.companion.pointedBlockPos())) {
+                this.companion.clearPointedBlock();
+            }
+            cir.setReturnValue(null);
+        }
+    }
+
+    @Inject(method = "mine", at = @At("HEAD"), cancellable = true)
+    private void xx$blockProtectedMining(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
+        if (this.action != null && ProtectedBlockStore.isTargetQueryProtected(this.action.target())) {
+            this.clearMiningTarget();
+            this.companion.clearPointedBlock();
+            this.companion.stopMoving();
+            this.companion.setTaskStatusText("");
+            this.companion.showSpeechBubble(AiLocale.tr(
+                    this.companion.prefersChinese(),
+                    "这是受保护的禁挖方块，我不会去挖它！",
+                    "That block is on the protected list—I won't mine it!"), 100);
+            this.finish();
+            ci.cancel();
+            return;
+        }
+        if (this.miningPosition != null && level != null
+                && ProtectedBlockStore.isProtected(level.getBlockState(this.miningPosition), this.miningPosition, level)) {
+            BlockPos blocked = this.miningPosition.immutable();
+            this.skippedMineTargets.add(blocked);
+            if (blocked.equals(this.companion.pointedBlockPos())) {
+                this.companion.clearPointedBlock();
+            }
+            this.clearMiningTarget();
+            this.companion.stopMoving();
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "stepExploreMining", at = @At("HEAD"), cancellable = true)
+    private void xx$blockProtectedExploreMining(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
+        if (this.exploreMinePos != null && level != null
+                && ProtectedBlockStore.isProtected(level.getBlockState(this.exploreMinePos), this.exploreMinePos, level)) {
+            this.exploreMinePos = null;
+            this.resetMiningProgress();
+            this.companion.stopMoving();
+            ci.cancel();
+        }
     }
 
     @Inject(method = "stopWork", at = @At("HEAD"))

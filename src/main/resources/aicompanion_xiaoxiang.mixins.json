@@ -17,7 +17,8 @@
     "AiGirlPersonaResolverMixin",
     "AiCompanionManagerVisualsMixin",
     "AiPlayerReviveMixin",
-    "CushionMountGuardMixin"
+    "CushionMountGuardMixin",
+    "TerrainNavigationHelperMixin"
   ],
   "client": [
     "HudOverlayOffsetMixin",
