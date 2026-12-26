@@ -4,7 +4,9 @@ import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
 import com.aicompanion.xiaoxiang.network.XiaoxiangNetwork;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -15,11 +17,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * Interactive Companion Roster & Teleport Manager Screen:
- * - View all AI companions (realm, HP, task, dimension, distance)
- * - 1-click teleport any or all companions directly to the player's side (including cross-dimension)
- * - 1-click add new companions reusing the existing API key (or custom API) with 12 selectable 3D skins
- * - Rename, switch 3D skin, edit prompt, sleep/wake, open chat/backpack, or remove companions
+ * Interactive Companion Roster, Direct Teleport & Cultivation Control Screen:
+ * - LIST: View all companions (up to 12), 1-click teleport to player, open cultivation/chat/backpack, sleep/wake, edit, remove
+ * - CULTIVATION: Visual realm/progress/qi bars, equipped & learned techniques (click to equip/switch),
+ *   learned spells (click to cast), and 1-click meditate/breakthrough/study books/alchemy/talisman/pill/formation buttons
+ * - ADD / EDIT: 1-click add new companion reusing primary API (or custom API) with 12 selectable 3D skins & role presets
  */
 public final class CompanionRosterScreen extends Screen {
     private static final int CARD_HEIGHT = 54;
@@ -43,6 +45,7 @@ public final class CompanionRosterScreen extends Screen {
 
     private enum Mode {
         LIST,
+        CULTIVATION,
         ADD,
         EDIT
     }
@@ -50,6 +53,8 @@ public final class CompanionRosterScreen extends Screen {
     private final Screen parent;
     private S2CRosterSnapshotPacket snapshot;
     private Mode mode = Mode.LIST;
+    private String selectedCultSlotId = "";
+    private int preferredEntityId = -1;
 
     private int left;
     private int right;
@@ -78,13 +83,26 @@ public final class CompanionRosterScreen extends Screen {
     private EditBox modelBox;
 
     public CompanionRosterScreen(Screen parent) {
-        this(parent, null);
+        this(parent, null, false, -1);
     }
 
     public CompanionRosterScreen(Screen parent, S2CRosterSnapshotPacket initialSnapshot) {
-        super(Component.literal("AI 伙伴人员管理"));
+        this(parent, initialSnapshot, initialSnapshot != null && initialSnapshot.openCultivationDirectly(), -1);
+    }
+
+    public static CompanionRosterScreen openCultivation(Screen parent, int preferredEntityId) {
+        return new CompanionRosterScreen(parent, null, true, preferredEntityId);
+    }
+
+    private CompanionRosterScreen(
+            Screen parent, S2CRosterSnapshotPacket initialSnapshot, boolean startInCultivation, int preferredEntityId) {
+        super(Component.literal("AI 伙伴人员与修仙管理"));
         this.parent = parent;
         this.snapshot = initialSnapshot;
+        this.preferredEntityId = preferredEntityId;
+        if (startInCultivation) {
+            this.mode = Mode.CULTIVATION;
+        }
     }
 
     public void applySnapshot(S2CRosterSnapshotPacket pkt) {
@@ -93,7 +111,10 @@ public final class CompanionRosterScreen extends Screen {
             this.localFeedback = pkt.feedbackMessage();
         }
         this.pendingDeleteSlotId = "";
-        if (this.mode != Mode.LIST && pkt != null && pkt.feedbackMessage() != null
+        if (pkt != null && pkt.openCultivationDirectly()) {
+            this.mode = Mode.CULTIVATION;
+        }
+        if ((this.mode == Mode.ADD || this.mode == Mode.EDIT) && pkt != null && pkt.feedbackMessage() != null
                 && (pkt.feedbackMessage().startsWith("已新增") || pkt.feedbackMessage().startsWith("已更新"))) {
             this.mode = Mode.LIST;
         }
@@ -111,10 +132,10 @@ public final class CompanionRosterScreen extends Screen {
             XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster());
         }
 
-        if (this.mode == Mode.LIST) {
-            initListMode();
-        } else {
-            initFormMode();
+        switch (this.mode) {
+            case LIST -> initListMode();
+            case CULTIVATION -> initCultivationMode();
+            case ADD, EDIT -> initFormMode();
         }
     }
 
@@ -167,7 +188,6 @@ public final class CompanionRosterScreen extends Screen {
             addCardButtons(entry, cardY, editable, entries.size());
         }
 
-        // Scroll arrows if list overflows
         if (maxScroll > 0) {
             int scrollX = this.right - 16;
             Button upBtn = Button.builder(Component.literal("▲"), b -> {
@@ -202,7 +222,6 @@ public final class CompanionRosterScreen extends Screen {
 
     private void addCardButtons(
             S2CRosterSnapshotPacket.RosterEntry entry, int cardY, boolean editable, int totalCount) {
-        boolean apiMode = this.snapshot != null && this.snapshot.apiMode();
         boolean isMaid = entry.slotId().startsWith("maid:");
         boolean showToggle = editable && !isMaid && !entry.isPrimary();
         boolean showEdit = editable && !isMaid;
@@ -214,24 +233,23 @@ public final class CompanionRosterScreen extends Screen {
         int x = this.left + 6;
         int gap = 3;
 
-        int tpW = 58;
-        int chatW = 38;
-        int bagW = 38;
-        int medW = 38;
-        int toggleW = showToggle ? 42 : 0;
-        int editW = showEdit ? 40 : 0;
-        int delW = showDelete ? (entry.slotId().equals(this.pendingDeleteSlotId) ? 58 : 38) : 0;
+        int tpW = 54;
+        int cultW = 42;
+        int chatW = 36;
+        int bagW = 36;
+        int toggleW = showToggle ? 40 : 0;
+        int editW = showEdit ? 38 : 0;
+        int delW = showDelete ? (entry.slotId().equals(this.pendingDeleteSlotId) ? 56 : 36) : 0;
 
-        // Compact fit check for narrow windows
-        int needed = tpW + chatW + bagW + medW + toggleW + editW + delW + gap * 6;
+        int needed = tpW + cultW + chatW + bagW + toggleW + editW + delW + gap * 6;
         if (needed > availW) {
-            tpW = 48;
+            tpW = 46;
+            cultW = 36;
             chatW = 32;
             bagW = 32;
-            medW = 32;
             if (showToggle) toggleW = 34;
             if (showEdit) editW = 34;
-            if (showDelete) delW = entry.slotId().equals(this.pendingDeleteSlotId) ? 50 : 32;
+            if (showDelete) delW = entry.slotId().equals(this.pendingDeleteSlotId) ? 48 : 32;
         }
 
         Button tpBtn = Button.builder(
@@ -243,6 +261,18 @@ public final class CompanionRosterScreen extends Screen {
         tpBtn.active = entry.enabled() && entry.usable();
         this.addRenderableWidget(tpBtn);
         x += tpW + gap;
+
+        Button cultBtn = Button.builder(
+                Component.literal("修仙").withStyle(ChatFormatting.GOLD),
+                b -> {
+                    this.selectedCultSlotId = entry.slotId();
+                    this.mode = Mode.CULTIVATION;
+                    this.localFeedback = "";
+                    this.rebuildWidgets();
+                }).bounds(x, btnY, cultW, btnH).build();
+        cultBtn.active = entry.spawned();
+        this.addRenderableWidget(cultBtn);
+        x += cultW + gap;
 
         Button chatBtn = Button.builder(
                 Component.literal("对话"),
@@ -261,15 +291,6 @@ public final class CompanionRosterScreen extends Screen {
         bagBtn.active = entry.spawned();
         this.addRenderableWidget(bagBtn);
         x += bagW + gap;
-
-        Button medBtn = Button.builder(
-                Component.literal("打坐"),
-                b -> XiaoxiangNetwork.sendToServer(
-                        C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "MEDITATE")))
-                .bounds(x, btnY, medW, btnH).build();
-        medBtn.active = entry.spawned();
-        this.addRenderableWidget(medBtn);
-        x += medW + gap;
 
         if (showToggle) {
             Component toggleLabel = entry.enabled()
@@ -309,12 +330,165 @@ public final class CompanionRosterScreen extends Screen {
         }
     }
 
+    private S2CRosterSnapshotPacket.RosterEntry resolveCultivationEntry() {
+        if (this.snapshot == null || this.snapshot.entries().isEmpty()) {
+            return null;
+        }
+        List<S2CRosterSnapshotPacket.RosterEntry> entries = this.snapshot.entries();
+        if (!this.selectedCultSlotId.isBlank()) {
+            for (S2CRosterSnapshotPacket.RosterEntry e : entries) {
+                if (this.selectedCultSlotId.equals(e.slotId())) {
+                    return e;
+                }
+            }
+        }
+        if (this.preferredEntityId >= 0) {
+            for (S2CRosterSnapshotPacket.RosterEntry e : entries) {
+                if (e.entityId() == this.preferredEntityId) {
+                    this.selectedCultSlotId = e.slotId();
+                    return e;
+                }
+            }
+        }
+        for (S2CRosterSnapshotPacket.RosterEntry e : entries) {
+            if (e.spawned()) {
+                this.selectedCultSlotId = e.slotId();
+                return e;
+            }
+        }
+        this.selectedCultSlotId = entries.get(0).slotId();
+        return entries.get(0);
+    }
+
+    private void initCultivationMode() {
+        S2CRosterSnapshotPacket.RosterEntry entry = resolveCultivationEntry();
+        int footerY = this.height - 26;
+        if (entry == null) {
+            addRowButton(Component.literal("返回伙伴列表"), footerY, 0, 1, b -> {
+                this.mode = Mode.LIST;
+                this.rebuildWidgets();
+            });
+            return;
+        }
+
+        // Row 1 & Row 2: 8 one-click cultivation action buttons
+        int row1Y = this.top + 74;
+        int row2Y = row1Y + 22;
+        boolean online = entry.spawned();
+
+        Component medLabel = entry.meditating()
+                ? Component.literal("停止打坐").withStyle(ChatFormatting.YELLOW)
+                : Component.literal("打坐修炼").withStyle(ChatFormatting.GREEN);
+        Button medBtn = addCompactRowButton(medLabel, row1Y, 0, 4, b -> {
+            String cmd = entry.meditating() ? "meditate:stop" : "meditate";
+            XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), cmd));
+        });
+        medBtn.active = online;
+
+        Component brkLabel = entry.canBreakthrough()
+                ? Component.literal("★ 立即突破").withStyle(ChatFormatting.GOLD)
+                : Component.literal("尝试突破");
+        Button brkBtn = addCompactRowButton(brkLabel, row1Y, 1, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "breakthrough")));
+        brkBtn.active = online;
+
+        Button studyBtn = addCompactRowButton(Component.literal("参悟背包秘籍").withStyle(ChatFormatting.AQUA), row1Y, 2, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "study")));
+        studyBtn.active = online;
+
+        Button bagBtn = addCompactRowButton(Component.literal("打开背包放书/药"), row1Y, 3, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
+        bagBtn.active = online;
+
+        Button refineBtn = addCompactRowButton(Component.literal("开炉炼丹"), row2Y, 0, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "refine")));
+        refineBtn.active = online;
+
+        Button talismanBtn = addCompactRowButton(Component.literal("画灵符"), row2Y, 1, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "talisman")));
+        talismanBtn.active = online;
+
+        Button pillBtn = addCompactRowButton(Component.literal("服丹 / 灵石"), row2Y, 2, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "pill")));
+        pillBtn.active = online;
+
+        Button spellBtn = addCompactRowButton(Component.literal("施放法术"), row2Y, 3, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "spell")));
+        spellBtn.active = online;
+
+        // Learned Techniques clickable grid (click to equip / switch main technique)
+        Set<String> equippedIds = new HashSet<>();
+        for (String raw : entry.equippedTechniques()) {
+            equippedIds.add(splitPart(raw, 0));
+        }
+
+        int innerX = this.left + 6;
+        int innerW = this.panelWidth - 12;
+        int techStartY = row2Y + 34;
+        List<String> learnedTechs = entry.learnedTechniques();
+        int techCols = 3;
+        int techMax = Math.min(6, learnedTechs.size());
+        int techGap = 4;
+        int techW = (innerW - (techCols - 1) * techGap) / techCols;
+        for (int i = 0; i < techMax; i++) {
+            String raw = learnedTechs.get(i);
+            String tid = splitPart(raw, 0);
+            String tName = splitPart(raw, 1);
+            boolean eq = equippedIds.contains(tid);
+            Component label = eq
+                    ? Component.literal("✓ " + tName).withStyle(ChatFormatting.GOLD)
+                    : Component.literal("○ " + tName);
+            int r = i / techCols;
+            int c = i % techCols;
+            Button btn = Button.builder(label, b ->
+                    XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.toggleTechnique(entry.slotId(), entry.entityId(), tid)))
+                    .bounds(innerX + c * (techW + techGap), techStartY + r * 20, techW, 18).build();
+            btn.active = online;
+            this.addRenderableWidget(btn);
+        }
+
+        // Learned Spells clickable grid (active spells cast directly on click)
+        int techRows = Math.max(1, (techMax + techCols - 1) / techCols);
+        int spellStartY = techStartY + techRows * 20 + 18;
+        List<String> spells = entry.learnedSpells();
+        int spellCols = 4;
+        int maxSpellRows = Math.max(1, (footerY - 12 - spellStartY) / 20);
+        int spellMax = Math.min(maxSpellRows * spellCols, spells.size());
+        int spellGap = 4;
+        int spellW = (innerW - (spellCols - 1) * spellGap) / spellCols;
+        for (int i = 0; i < spellMax; i++) {
+            String raw = spells.get(i);
+            String sName = splitPart(raw, 1);
+            boolean activeSpell = "1".equals(splitPart(raw, 2));
+            Component label = activeSpell
+                    ? Component.literal("⚡ " + sName).withStyle(ChatFormatting.AQUA)
+                    : Component.literal("• " + sName).withStyle(ChatFormatting.GRAY);
+            int r = i / spellCols;
+            int c = i % spellCols;
+            Button btn = Button.builder(label, b ->
+                    XiaoxiangNetwork.sendToServer(
+                            C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "spell:" + sName)))
+                    .bounds(innerX + c * (spellW + spellGap), spellStartY + r * 20, spellW, 18).build();
+            btn.active = online && activeSpell;
+            this.addRenderableWidget(btn);
+        }
+
+        // Footer bar
+        addRowButton(Component.literal("查看护宗阵法"), footerY, 0, 3, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "formation:inspect")));
+        addRowButton(Component.literal("刷新修仙状态"), footerY, 1, 3, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster()));
+        addRowButton(Component.literal("返回人员列表"), footerY, 2, 3, b -> {
+            this.mode = Mode.LIST;
+            this.rebuildWidgets();
+        });
+    }
+
     private void initFormMode() {
         int y = this.top + 32;
         int innerX = this.left + 8;
         int innerW = this.panelWidth - 16;
 
-        // 1. Custom Name EditBox
         this.nameBox = new EditBox(this.font, innerX, y + 11, innerW, 18, Component.literal("自定义名称"));
         this.nameBox.setMaxLength(32);
         this.nameBox.setValue(this.formName);
@@ -323,7 +497,6 @@ public final class CompanionRosterScreen extends Screen {
         this.addRenderableWidget(this.nameBox);
         y += 35;
 
-        // 2. 12 3D Persona selector grid (6 cols x 2 rows on wide screens, 4 cols x 3 rows on narrower screens)
         int cols = innerW >= 420 ? 6 : 4;
         int rows = (CORE_PERSONAS.length + cols - 1) / cols;
         int cellGap = 3;
@@ -346,7 +519,6 @@ public final class CompanionRosterScreen extends Screen {
         }
         y = personaTop + rows * 20 + 6;
 
-        // 3. Role preset quick buttons
         int pCols = 4;
         int pGap = 3;
         int pW = (innerW - (pCols - 1) * pGap) / pCols;
@@ -362,7 +534,6 @@ public final class CompanionRosterScreen extends Screen {
         }
         y = presetTop + 22;
 
-        // 4. Personality / System Prompt input
         this.promptBox = new EditBox(this.font, innerX, y + 11, innerW, 18, Component.literal("性格与职责设定"));
         this.promptBox.setMaxLength(1024);
         this.promptBox.setValue(this.formPrompt);
@@ -371,7 +542,6 @@ public final class CompanionRosterScreen extends Screen {
         this.addRenderableWidget(this.promptBox);
         y += 35;
 
-        // 5. API Source (ADD mode only)
         if (this.mode == Mode.ADD) {
             boolean hasPrimary = this.snapshot != null && this.snapshot.hasPrimaryApi();
             String primarySummary = this.snapshot == null ? "" : this.snapshot.primaryModelSummary();
@@ -400,7 +570,7 @@ public final class CompanionRosterScreen extends Screen {
                 this.modelBox = new EditBox(this.font, innerX + halfW + 4, y, innerW - halfW - 4, 18, Component.literal("模型名"));
                 this.modelBox.setMaxLength(128);
                 this.modelBox.setValue(this.formCustomModel);
-                this.modelBox.setHint(Component.literal("模型名 (如 deepseek-ai/DeepSeek-V3)"));
+                this.modelBox.setHint(Component.literal("模型名 (如 Pro/deepseek-ai/DeepSeek-V3)"));
                 this.modelBox.setResponder(v -> this.formCustomModel = v);
                 this.addRenderableWidget(this.modelBox);
                 y += 22;
@@ -414,7 +584,6 @@ public final class CompanionRosterScreen extends Screen {
             }
         }
 
-        // Submit & Cancel buttons
         int footerY = this.height - 26;
         Component submitLabel = this.mode == Mode.ADD
                 ? Component.literal("确认新增并召唤到身边").withStyle(ChatFormatting.GREEN)
@@ -501,6 +670,15 @@ public final class CompanionRosterScreen extends Screen {
         return this.addRenderableWidget(Button.builder(label, onPress).bounds(x, y, w, 20).build());
     }
 
+    private Button addCompactRowButton(Component label, int y, int col, int cols, Button.OnPress onPress) {
+        int gap = 4;
+        int innerW = this.panelWidth - 12;
+        int usable = innerW - (cols - 1) * gap;
+        int x = this.left + 6 + usable * col / cols + col * gap;
+        int w = usable * (col + 1) / cols - usable * col / cols;
+        return this.addRenderableWidget(Button.builder(label, onPress).bounds(x, y, w, 18).build());
+    }
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
         if (this.mode == Mode.LIST && this.snapshot != null) {
@@ -530,15 +708,13 @@ public final class CompanionRosterScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         this.renderBackground(graphics);
-
-        // Main panel backdrop
         graphics.fill(this.left - 4, this.top - 2, this.right + 4, this.height - 2, 0xCC111622);
         graphics.fill(this.left, this.top, this.right, this.top + 24, 0xDD1A2538);
 
-        if (this.mode == Mode.LIST) {
-            renderListOverlay(graphics);
-        } else {
-            renderFormOverlay(graphics);
+        switch (this.mode) {
+            case LIST -> renderListOverlay(graphics);
+            case CULTIVATION -> renderCultivationOverlay(graphics);
+            case ADD, EDIT -> renderFormOverlay(graphics);
         }
         super.render(graphics, mouseX, mouseY, partialTick);
     }
@@ -557,12 +733,11 @@ public final class CompanionRosterScreen extends Screen {
             graphics.drawString(this.font, fitted, this.right - this.font.width(fitted) - 8, this.top + 8, 0x99CCFF);
         }
 
-        // Status / feedback bar
         int bannerY = this.top + 51;
         graphics.fill(this.left, bannerY, this.right, bannerY + 13, 0xAA162030);
         String msg = !this.localFeedback.isBlank()
                 ? this.localFeedback
-                : "提示：点「到身边」可立刻跨维度拉回；点「+ 新增伙伴」可直接复用现有 API 添加新队友。";
+                : "提示：点「修仙」看功法/法术/炼丹/突破；点「到身边」一键拉回；点「+ 新增伙伴」复用现有 API 添加新队友。";
         int msgColor = this.localFeedback.contains("不足") || this.localFeedback.contains("无法") || this.localFeedback.contains("未")
                 ? 0xFFCC66
                 : (!this.localFeedback.isBlank() ? 0x66FFAA : 0xB0C4DE);
@@ -593,7 +768,6 @@ public final class CompanionRosterScreen extends Screen {
             graphics.fill(this.left, y, cardRight, y + 1, border);
             graphics.fill(this.left, y + CARD_HEIGHT - 1, cardRight, y + CARD_HEIGHT, border);
 
-            // Line 1: status dot + name + persona + slot tag
             String statusText;
             int statusColor;
             if (!e.enabled()) {
@@ -614,7 +788,6 @@ public final class CompanionRosterScreen extends Screen {
             }
 
             AiGirlPersona p = AiGirlPersona.byId(e.personaId());
-            String personaLabel = p.defaultNameZh();
             String slotTag = e.isPrimary() ? "[主槽位]" : "[" + e.slotId() + "]";
 
             int tx = this.left + 6;
@@ -624,23 +797,98 @@ public final class CompanionRosterScreen extends Screen {
             graphics.drawString(this.font, e.displayName(), tx, y + 5, 0xFFFFFF);
             tx += this.font.width(e.displayName()) + 6;
 
-            String meta = "外观:" + personaLabel + " " + slotTag;
+            String mainTech = e.equippedTechniques().isEmpty() ? "无功法" : splitPart(e.equippedTechniques().get(0), 1);
+            String meta = "功法:" + mainTech + " · 外观:" + p.defaultNameZh() + " " + slotTag;
             graphics.drawString(this.font, fitText(meta, Math.max(40, cardRight - tx - 6)), tx, y + 5, 0x88CCFF);
 
-            // Line 2: realm + HP + task + distance/dimension
             String locPart = !e.spawned()
-                    ? "位置: 未在场"
+                    ? "未在场"
                     : (e.sameDimension()
                             ? "距离 " + e.distanceMeters() + "m"
                             : "在维度 " + shortDim(e.dimensionId()));
             String hpPart = e.spawned()
                     ? String.format("HP %.0f/%.0f", e.health(), e.maxHealth())
                     : "HP --";
-            String line2 = "境界: " + e.realmSummary()
+            int pct = (int) Math.min(100L, (e.cultivationProgress() * 100L) / Math.max(1L, e.maxCultivation()));
+            String line2 = e.realmSummary() + "(" + pct + "%)"
                     + " | " + hpPart
                     + " | " + e.taskLabel()
                     + " | " + locPart;
             graphics.drawString(this.font, fitText(line2, cardRight - this.left - 12), this.left + 6, y + 17, 0xC8D4E6);
+        }
+    }
+
+    private void renderCultivationOverlay(GuiGraphics graphics) {
+        S2CRosterSnapshotPacket.RosterEntry e = resolveCultivationEntry();
+        if (e == null) {
+            graphics.drawString(this.font, "修仙道侣面板", this.left + 8, this.top + 8, 0xFFFFFF);
+            graphics.drawCenteredString(this.font, "正在加载伙伴修仙数据…", this.width / 2, this.top + 60, 0xCCCCCC);
+            return;
+        }
+
+        String title = "修仙面板 · " + e.displayName() + "（" + e.realmSummary() + "）";
+        graphics.drawString(this.font, fitText(title, this.panelWidth / 2 + 40), this.left + 8, this.top + 8, 0xFFD966);
+
+        String rightMeta = "灵根:" + e.spiritRoot() + " | 丹师:" + e.alchemyRank();
+        String fittedMeta = fitText(rightMeta, this.panelWidth / 2 - 20);
+        graphics.drawString(this.font, fittedMeta, this.right - this.font.width(fittedMeta) - 8, this.top + 8, 0x88EEFF);
+
+        // Progress & Qi Bars
+        int barTop = this.top + 28;
+        int innerX = this.left + 6;
+        int innerW = this.panelWidth - 12;
+        int halfW = (innerW - 8) / 2;
+
+        // Left: Cultivation progress bar
+        long maxProg = Math.max(1L, e.maxCultivation());
+        float progRatio = Mth.clamp((float) e.cultivationProgress() / (float) maxProg, 0.0f, 1.0f);
+        graphics.fill(innerX, barTop, innerX + halfW, barTop + 26, 0xCC162230);
+        graphics.fill(innerX + 4, barTop + 15, innerX + halfW - 4, barTop + 22, 0xFF0B111A);
+        int progFill = Math.round((halfW - 8) * progRatio);
+        graphics.fill(innerX + 4, barTop + 15, innerX + 4 + progFill, barTop + 22, e.canBreakthrough() ? 0xFFFFCC33 : 0xFF55DD88);
+        String progText = "修为 " + e.cultivationProgress() + "/" + maxProg
+                + (e.canBreakthrough() ? " ★可突破!" : " (" + Math.round(progRatio * 100) + "%)");
+        graphics.drawString(this.font, fitText(progText, halfW - 8), innerX + 5, barTop + 4, e.canBreakthrough() ? 0xFFDD55 : 0xFFFFFF);
+
+        // Right: Qi bar
+        int rightX = innerX + halfW + 8;
+        int rightW = innerW - halfW - 8;
+        long maxQi = Math.max(1L, e.maxQi());
+        float qiRatio = Mth.clamp((float) e.currentQi() / (float) maxQi, 0.0f, 1.0f);
+        graphics.fill(rightX, barTop, rightX + rightW, barTop + 26, 0xCC162230);
+        graphics.fill(rightX + 4, barTop + 15, rightX + rightW - 4, barTop + 22, 0xFF0B111A);
+        int qiFill = Math.round((rightW - 8) * qiRatio);
+        graphics.fill(rightX + 4, barTop + 15, rightX + 4 + qiFill, barTop + 22, 0xFF33BBFF);
+        String qiText = "灵气 " + e.currentQi() + "/" + maxQi + (e.meditating() ? " · 打坐修炼中" : "");
+        graphics.drawString(this.font, fitText(qiText, rightW - 8), rightX + 5, barTop + 4, e.meditating() ? 0x66FFAA : 0xB8E4FF);
+
+        // Feedback / guide banner
+        int bannerY = this.top + 57;
+        graphics.fill(this.left, bannerY, this.right, bannerY + 13, 0xAA162030);
+        String msg = !this.localFeedback.isBlank()
+                ? this.localFeedback
+                : "把功法书/法术书/药材/灵石/丹药放进「背包」，伙伴会自动参悟功法并用于修炼、炼丹、画符与战斗！";
+        graphics.drawString(this.font, fitText(msg, this.panelWidth - 12), this.left + 6, bannerY + 2,
+                this.localFeedback.isBlank() ? 0xB0C4DE : 0x66FFAA);
+
+        // Section headers for Techniques and Spells
+        int row2Y = this.top + 96;
+        int techHeaderY = row2Y + 22;
+        String techTitle = "已学功法（运功中 " + e.equippedTechniques().size() + "/" + e.techniqueCapacity()
+                + " 槽 · 点击切换装备；已自动配备基础心法）";
+        graphics.drawString(this.font, fitText(techTitle, innerW), innerX, techHeaderY, 0xFFD966);
+        if (e.learnedTechniques().isEmpty()) {
+            graphics.drawString(this.font, "暂无功法（点「参悟背包秘籍」或将功法书放入背包）", innerX, techHeaderY + 14, 0x99AABB);
+        }
+
+        int techMax = Math.min(6, e.learnedTechniques().size());
+        int techRows = Math.max(1, (techMax + 2) / 3);
+        int spellHeaderY = row2Y + 34 + techRows * 20 + 6;
+        String spellTitle = "已学法术（共 " + e.learnedSpells().size() + " 门 · 点击 ⚡ 主动法术可直接施放）";
+        graphics.drawString(this.font, fitText(spellTitle, innerW), innerX, spellHeaderY, 0x77DDFF);
+        if (e.learnedSpells().isEmpty()) {
+            graphics.drawString(this.font, "暂无已学法术（把法术书放入她的背包会自动参悟，提升境界也会自动领悟本命法术）",
+                    innerX, spellHeaderY + 14, 0x99AABB);
         }
     }
 
@@ -677,6 +925,14 @@ public final class CompanionRosterScreen extends Screen {
         }
     }
 
+    private static String splitPart(String raw, int index) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String[] parts = raw.split("\\|", -1);
+        return index >= 0 && index < parts.length ? parts[index] : "";
+    }
+
     private String fitText(String raw, int maxWidth) {
         if (raw == null) {
             return "";
@@ -697,7 +953,12 @@ public final class CompanionRosterScreen extends Screen {
 
     @Override
     public void onClose() {
-        if (this.mode != Mode.LIST) {
+        if (this.mode != Mode.LIST && this.parent == null) {
+            this.mode = Mode.LIST;
+            this.rebuildWidgets();
+            return;
+        }
+        if (this.mode == Mode.ADD || this.mode == Mode.EDIT) {
             this.mode = Mode.LIST;
             this.rebuildWidgets();
             return;

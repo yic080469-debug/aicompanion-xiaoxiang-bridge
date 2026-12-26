@@ -59,21 +59,20 @@ public abstract class AiDialogScreenMixin extends Screen {
                 });
 
         xx$toolbarButton(
-                Component.literal("人员管理").withStyle(ChatFormatting.GREEN),
+                Component.literal("修仙面板").withStyle(ChatFormatting.GOLD),
                 barY, 1, 4,
                 btn -> {
                     if (this.minecraft != null) {
-                        this.minecraft.setScreen(new CompanionRosterScreen(this));
+                        this.minecraft.setScreen(CompanionRosterScreen.openCultivation(this, this.targetEntityId));
                     }
                 });
 
         xx$toolbarButton(
-                Component.literal("打坐修炼"),
+                Component.literal("人员管理").withStyle(ChatFormatting.GREEN),
                 barY, 2, 4,
                 btn -> {
-                    if (this.minecraft != null && this.minecraft.getConnection() != null) {
-                        XiaoxiangNetwork.sendToServer(
-                                C2SRosterActionPacket.quickOrder("", this.targetEntityId, "MEDITATE"));
+                    if (this.minecraft != null) {
+                        this.minecraft.setScreen(new CompanionRosterScreen(this));
                     }
                 });
 

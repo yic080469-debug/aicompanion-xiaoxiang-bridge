@@ -6,6 +6,7 @@ import net.minecraft.network.FriendlyByteBuf;
 
 public record S2CRosterSnapshotPacket(
         boolean openScreen,
+        boolean openCultivationDirectly,
         boolean editable,
         boolean apiMode,
         boolean hasPrimaryApi,
@@ -31,7 +32,19 @@ public record S2CRosterSnapshotPacket(
             float health,
             float maxHealth,
             String taskLabel,
-            String realmSummary) {
+            String realmSummary,
+            long cultivationProgress,
+            long maxCultivation,
+            boolean canBreakthrough,
+            boolean meditating,
+            long currentQi,
+            long maxQi,
+            String spiritRoot,
+            String alchemyRank,
+            int techniqueCapacity,
+            List<String> equippedTechniques,
+            List<String> learnedTechniques,
+            List<String> learnedSpells) {
 
         void encode(FriendlyByteBuf buf) {
             buf.writeUtf(safe(slotId), 64);
@@ -52,6 +65,18 @@ public record S2CRosterSnapshotPacket(
             buf.writeFloat(maxHealth);
             buf.writeUtf(safe(taskLabel), 64);
             buf.writeUtf(safe(realmSummary), 64);
+            buf.writeVarLong(cultivationProgress);
+            buf.writeVarLong(maxCultivation);
+            buf.writeBoolean(canBreakthrough);
+            buf.writeBoolean(meditating);
+            buf.writeVarLong(currentQi);
+            buf.writeVarLong(maxQi);
+            buf.writeUtf(safe(spiritRoot), 64);
+            buf.writeUtf(safe(alchemyRank), 64);
+            buf.writeVarInt(techniqueCapacity);
+            writeStringList(buf, equippedTechniques, 16, 128);
+            writeStringList(buf, learnedTechniques, 48, 128);
+            writeStringList(buf, learnedSpells, 48, 128);
         }
 
         static RosterEntry decode(FriendlyByteBuf buf) {
@@ -73,12 +98,42 @@ public record S2CRosterSnapshotPacket(
                     buf.readFloat(),
                     buf.readFloat(),
                     buf.readUtf(64),
-                    buf.readUtf(64));
+                    buf.readUtf(64),
+                    buf.readVarLong(),
+                    buf.readVarLong(),
+                    buf.readBoolean(),
+                    buf.readBoolean(),
+                    buf.readVarLong(),
+                    buf.readVarLong(),
+                    buf.readUtf(64),
+                    buf.readUtf(64),
+                    buf.readVarInt(),
+                    readStringList(buf, 16, 128),
+                    readStringList(buf, 48, 128),
+                    readStringList(buf, 48, 128));
+        }
+
+        private static void writeStringList(FriendlyByteBuf buf, List<String> list, int maxCount, int maxLen) {
+            int n = Math.min(maxCount, list == null ? 0 : list.size());
+            buf.writeVarInt(n);
+            for (int i = 0; i < n; i++) {
+                buf.writeUtf(safe(list.get(i)), maxLen);
+            }
+        }
+
+        private static List<String> readStringList(FriendlyByteBuf buf, int maxCount, int maxLen) {
+            int n = Math.min(maxCount, Math.max(0, buf.readVarInt()));
+            List<String> out = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                out.add(buf.readUtf(maxLen));
+            }
+            return out;
         }
     }
 
     public static void encode(S2CRosterSnapshotPacket pkt, FriendlyByteBuf buf) {
         buf.writeBoolean(pkt.openScreen);
+        buf.writeBoolean(pkt.openCultivationDirectly);
         buf.writeBoolean(pkt.editable);
         buf.writeBoolean(pkt.apiMode);
         buf.writeBoolean(pkt.hasPrimaryApi);
@@ -93,6 +148,7 @@ public record S2CRosterSnapshotPacket(
 
     public static S2CRosterSnapshotPacket decode(FriendlyByteBuf buf) {
         boolean openScreen = buf.readBoolean();
+        boolean openCultivationDirectly = buf.readBoolean();
         boolean editable = buf.readBoolean();
         boolean apiMode = buf.readBoolean();
         boolean hasPrimaryApi = buf.readBoolean();
@@ -104,7 +160,14 @@ public record S2CRosterSnapshotPacket(
             entries.add(RosterEntry.decode(buf));
         }
         return new S2CRosterSnapshotPacket(
-                openScreen, editable, apiMode, hasPrimaryApi, primaryModelSummary, feedbackMessage, entries);
+                openScreen,
+                openCultivationDirectly,
+                editable,
+                apiMode,
+                hasPrimaryApi,
+                primaryModelSummary,
+                feedbackMessage,
+                entries);
     }
 
     private static String safe(String s) {

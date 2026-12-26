@@ -22,7 +22,9 @@ public record C2SRosterActionPacket(
         UPDATE_COMPANION,
         TOGGLE_ENABLED,
         REMOVE_COMPANION,
-        QUICK_ORDER
+        QUICK_ORDER,
+        TOGGLE_TECHNIQUE,
+        CULTIVATION_CMD
     }
 
     public static C2SRosterActionPacket requestRoster() {
@@ -81,6 +83,14 @@ public record C2SRosterActionPacket(
 
     public static C2SRosterActionPacket quickOrder(String slotId, int targetEntityId, String orderCode) {
         return new C2SRosterActionPacket(Action.QUICK_ORDER, safe(slotId), targetEntityId, "", "", "", true, "", "", "", safe(orderCode));
+    }
+
+    public static C2SRosterActionPacket toggleTechnique(String slotId, int targetEntityId, String techniqueId) {
+        return new C2SRosterActionPacket(Action.TOGGLE_TECHNIQUE, safe(slotId), targetEntityId, "", "", "", true, "", "", "", safe(techniqueId));
+    }
+
+    public static C2SRosterActionPacket cultivationCmd(String slotId, int targetEntityId, String xxAction) {
+        return new C2SRosterActionPacket(Action.CULTIVATION_CMD, safe(slotId), targetEntityId, "", "", "", true, "", "", "", safe(xxAction));
     }
 
     public static void encode(C2SRosterActionPacket pkt, FriendlyByteBuf buf) {

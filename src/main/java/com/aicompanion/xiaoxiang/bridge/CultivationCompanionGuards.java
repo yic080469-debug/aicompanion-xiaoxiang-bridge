@@ -118,6 +118,7 @@ public final class CultivationCompanionGuards {
         PENDING_DIM_PULL_TICK.remove(id);
         COMPANION_TP_COOLDOWN.remove(id);
         COMPANION_DIM_FAILURES.remove(id);
+        CompanionStudyService.clearFor(id);
     }
 
     @SubscribeEvent
@@ -125,6 +126,7 @@ public final class CultivationCompanionGuards {
         PENDING_DIM_PULL_TICK.clear();
         COMPANION_TP_COOLDOWN.clear();
         COMPANION_DIM_FAILURES.clear();
+        CompanionStudyService.clearCache();
     }
 
     @SubscribeEvent
@@ -155,6 +157,7 @@ public final class CultivationCompanionGuards {
         for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
             if (sp instanceof AiPlayerEntity aiPlayer) {
                 ensureOriginInitialized(aiPlayer);
+                CompanionStudyService.studyInventory(aiPlayer, null, false);
             } else if (isReadyHumanOwner(sp) && !PENDING_DIM_PULL_TICK.containsKey(sp.getUUID())) {
                 pullCrossDimensionCompanions(server, sp, nowTick, false);
             }
@@ -395,7 +398,8 @@ public final class CultivationCompanionGuards {
             boolean removedFatePlate = stripReincarnationFatePlates(aiPlayer);
             boolean clearedProtection = clearOriginProtectionState(aiPlayer);
             boolean curedSoul = cureSoulStateData(aiPlayer, data);
-            if (modified || removedFatePlate || clearedProtection || curedSoul) {
+            boolean equippedStarter = CompanionStudyService.ensureStarterTechnique(aiPlayer, data);
+            if (modified || removedFatePlate || clearedProtection || curedSoul || equippedStarter) {
                 CapabilityEvents.syncToClient(aiPlayer);
             }
             if (curedSoul) {

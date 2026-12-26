@@ -15,6 +15,7 @@ import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
+import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
 import java.util.ArrayList;
@@ -105,6 +106,15 @@ public final class XiaoxiangSensoryBridge {
         String rootName = Component.translatable(data.getSpiritRoot().translationKey()).getString();
         String alchemyRank = data.getAlchemyRank().displayName().getString();
 
+        List<String> techs = new ArrayList<>();
+        for (String id : data.getEquippedTechniqueIds()) {
+            Technique t = Technique.byId(id);
+            if (t != null) {
+                techs.add(t.displayName().getString());
+            }
+        }
+        String techStr = techs.isEmpty() ? (zh ? "无" : "none") : String.join("、", techs);
+
         List<String> spells = new ArrayList<>();
         for (String id : data.getLearnedSpells()) {
             Spell sp = Spell.byId(id);
@@ -123,6 +133,7 @@ public final class XiaoxiangSensoryBridge {
                     + (data.canBreakthrough() ? "可突破" : "") + ")"
                     + "，灵气" + data.getCurrentQi() + "之" + data.getMaxQi()
                     + "，灵根" + rootName
+                    + "，功法[" + techStr + "]"
                     + "，丹师" + alchemyRank
                     + (data.isMeditating() ? "，打坐中" : "")
                     + "，法术[" + spellStr + "]";
@@ -132,6 +143,7 @@ public final class XiaoxiangSensoryBridge {
                 + (data.canBreakthrough() ? " BREAKTHROUGH READY" : "") + ")"
                 + ", qi " + data.getCurrentQi() + " of " + data.getMaxQi()
                 + ", root " + rootName
+                + ", techniques [" + techStr + "]"
                 + ", alchemy " + alchemyRank
                 + (data.isMeditating() ? ", meditating" : "")
                 + ", spells [" + spellStr + "]";

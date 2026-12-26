@@ -11,11 +11,16 @@ import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.persona.AiGirlPersonaResolver;
+import com.aicompanion.xiaoxiang.bridge.CompanionStudyService;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
 import com.aicompanion.xiaoxiang.network.XiaoxiangNetwork;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
+import com.xiaoxiang.cultivation.cultivation.CultivationData;
+import com.xiaoxiang.cultivation.cultivation.spell.Spell;
+import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
+import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,10 +46,15 @@ public final class CompanionRosterService {
     }
 
     public static void sendRosterSnapshot(ServerPlayer player, boolean openScreen, String feedback) {
+        sendRosterSnapshot(player, openScreen, false, feedback);
+    }
+
+    public static void sendRosterSnapshot(
+            ServerPlayer player, boolean openScreen, boolean openCultivationDirectly, String feedback) {
         if (player == null || player.getServer() == null || AiCompanionMod.instance() == null) {
             return;
         }
-        S2CRosterSnapshotPacket pkt = buildSnapshot(player, openScreen, feedback);
+        S2CRosterSnapshotPacket pkt = buildSnapshot(player, openScreen, openCultivationDirectly, feedback);
         XiaoxiangNetwork.sendToPlayer(player, pkt);
     }
 
@@ -53,14 +63,78 @@ public final class CompanionRosterService {
             return;
         }
         switch (pkt.action()) {
-            case REQUEST_ROSTER -> sendRosterSnapshot(player, false, "");
+            case REQUEST_ROSTER -> sendRosterSnapshot(player, false, false, "");
             case TELEPORT_TO_ME -> handleTeleportToMe(player, pkt.slotId(), pkt.targetEntityId());
             case ADD_COMPANION -> handleAddCompanion(player, pkt);
             case UPDATE_COMPANION -> handleUpdateCompanion(player, pkt);
             case TOGGLE_ENABLED -> handleToggleEnabled(player, pkt.slotId());
             case REMOVE_COMPANION -> handleRemoveCompanion(player, pkt.slotId());
             case QUICK_ORDER -> handleQuickOrder(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
+            case TOGGLE_TECHNIQUE -> handleToggleTechnique(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
+            case CULTIVATION_CMD -> handleCultivationCmd(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
         }
+    }
+
+    private static void handleToggleTechnique(ServerPlayer player, String slotId, int targetEntityId, String techId) {
+        List<CompanionAgent> allOwned = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        if (specific == null && !allOwned.isEmpty()) {
+            specific = allOwned.get(0);
+        }
+        if (!(specific instanceof AiPlayerEntity ap)) {
+            sendRosterSnapshot(player, false, false, "该伙伴不是修仙真玩家形态，无法切换功法。");
+            return;
+        }
+        String msg = CompanionStudyService.toggleTechnique(ap, techId);
+        player.sendSystemMessage(Component.literal("[AI修仙] " + msg).withStyle(ChatFormatting.AQUA));
+        sendRosterSnapshot(player, false, false, msg);
+    }
+
+    private static void handleCultivationCmd(ServerPlayer player, String slotId, int targetEntityId, String xxAction) {
+        List<CompanionAgent> allOwned = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        if (specific == null && !allOwned.isEmpty()) {
+            specific = allOwned.get(0);
+        }
+        if (specific == null) {
+            sendRosterSnapshot(player, false, false, "当前没有可用的在线伙伴。");
+            return;
+        }
+        String raw = xxAction == null ? "" : xxAction.strip();
+        if (raw.isBlank()) {
+            sendRosterSnapshot(player, false, false, "");
+            return;
+        }
+        if ("study".equalsIgnoreCase(raw) || "xx:study".equalsIgnoreCase(raw)) {
+            if (specific instanceof AiPlayerEntity ap) {
+                String msg = CompanionStudyService.studyInventory(ap, player, true);
+                sendRosterSnapshot(player, false, false, msg);
+                return;
+            }
+            sendRosterSnapshot(player, false, false, "离线灵侍无法参悟功法秘籍。");
+            return;
+        }
+        if (specific.asEntity().level() != player.serverLevel()) {
+            CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
+        }
+        String target = raw.startsWith("xx:") ? raw : "xx:" + raw;
+        specific.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, target));
+        AiCompanionMod.manager().syncStatus(player);
+        String name = specific.asEntity().getName().getString();
+        String label = switch (target.toLowerCase(Locale.ROOT)) {
+            case "xx:meditate" -> "开始打坐修炼";
+            case "xx:meditate:stop" -> "收功停止打坐";
+            case "xx:breakthrough" -> "尝试境界突破";
+            case "xx:refine" -> "前往炼丹炉开炉炼丹";
+            case "xx:talisman" -> "前往画符台绘制灵符";
+            case "xx:pill" -> "服用背包丹药/灵石";
+            case "xx:formation:inspect" -> "查看附近阵盘状态";
+            case "xx:autobuild" -> "自动补全附近丹炉/器炉";
+            default -> target.startsWith("xx:spell") ? "施放修仙法术" : target;
+        };
+        String msg = "已令「" + name + "」：" + label;
+        player.sendSystemMessage(Component.literal("[AI修仙] " + msg).withStyle(ChatFormatting.GREEN));
+        sendRosterSnapshot(player, false, false, msg);
     }
 
     private static void handleTeleportToMe(ServerPlayer player, String slotId, int targetEntityId) {
@@ -393,7 +467,8 @@ public final class CompanionRosterService {
         sendRosterSnapshot(player, false, msg);
     }
 
-    private static S2CRosterSnapshotPacket buildSnapshot(ServerPlayer player, boolean openScreen, String feedback) {
+    private static S2CRosterSnapshotPacket buildSnapshot(
+            ServerPlayer player, boolean openScreen, boolean openCultivationDirectly, String feedback) {
         MinecraftServer server = player.getServer();
         AiCompanionConfig config = loadWorldConfig(server);
         boolean editable = AiCompanionMod.manager().canEditConfig(player);
@@ -472,6 +547,7 @@ public final class CompanionRosterService {
 
         return new S2CRosterSnapshotPacket(
                 openScreen,
+                openCultivationDirectly,
                 editable,
                 apiMode,
                 hasPrimaryApi,
@@ -501,6 +577,18 @@ public final class CompanionRosterService {
         float maxHp = 20.0f;
         String task = enabled ? (usable ? "未召唤" : "API未就绪") : "休眠中";
         String realm = "未初始化";
+        long prog = 0L;
+        long maxProg = 100L;
+        boolean canBreak = false;
+        boolean meditating = false;
+        long curQi = 0L;
+        long maxQi = 100L;
+        String rootName = "未知";
+        String alchemyRank = "未入门";
+        int techCap = 1;
+        List<String> equippedTechs = new ArrayList<>();
+        List<String> learnedTechs = new ArrayList<>();
+        List<String> learnedSpells = new ArrayList<>();
 
         if (live != null) {
             LivingEntity actor = live.asEntity();
@@ -515,9 +603,41 @@ public final class CompanionRosterService {
                     ? statusText
                     : formatActionLabel(live.action().type());
             if (actor instanceof AiPlayerEntity ap) {
-                realm = CultivationCapability.get((Player) ap)
-                        .map(CultivationCompanionGuards::formatRealmSummary)
-                        .orElse("凡人");
+                CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
+                if (data != null) {
+                    realm = CultivationCompanionGuards.formatRealmSummary(data);
+                    prog = data.getCultivationProgress();
+                    maxProg = Math.max(1L, data.getMaxCultivation());
+                    canBreak = data.canBreakthrough();
+                    meditating = data.isMeditating();
+                    curQi = data.getCurrentQi();
+                    maxQi = Math.max(1L, data.getMaxQi());
+                    rootName = Component.translatable(data.getSpiritRoot().translationKey()).getString();
+                    alchemyRank = data.getAlchemyRank().displayName().getString();
+                    techCap = Math.max(1, data.humanTechniqueCapacity());
+                    for (String tid : data.getEquippedTechniqueIds()) {
+                        Technique t = Technique.byId(tid);
+                        if (t != null) {
+                            equippedTechs.add(t.id() + "|" + t.displayName().getString());
+                        }
+                    }
+                    for (String tid : data.getLearnedTechniques()) {
+                        Technique t = Technique.byId(tid);
+                        if (t != null) {
+                            learnedTechs.add(t.id() + "|" + t.displayName().getString());
+                        }
+                    }
+                    for (String sid : data.getLearnedSpells()) {
+                        Spell sp = Spell.byId(sid);
+                        if (sp != null) {
+                            String spName = sp.displayNameForRealm(data.getRealm()).getString();
+                            boolean active = sp.type() == SpellType.ACTIVE && !sp.isEscapeTechnique();
+                            learnedSpells.add(sp.id() + "|" + spName + "|" + (active ? "1" : "0"));
+                        }
+                    }
+                } else {
+                    realm = "凡人";
+                }
             } else if (actor instanceof AiCompanionEntity) {
                 realm = "离线灵侍";
             }
@@ -540,7 +660,19 @@ public final class CompanionRosterService {
                 hp,
                 maxHp,
                 task,
-                realm);
+                realm,
+                prog,
+                maxProg,
+                canBreak,
+                meditating,
+                curQi,
+                maxQi,
+                rootName,
+                alchemyRank,
+                techCap,
+                equippedTechs,
+                learnedTechs,
+                learnedSpells);
     }
 
     private static CompanionAgent resolveSpecificCompanion(

@@ -74,12 +74,37 @@ public final class XiaoxiangAiCommands {
                                     return 0;
                                 })))
                         .then(Commands.literal("roster").executes(ctx -> {
-                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, "");
+                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, false, "");
                             return 1;
                         }))
                         .then(Commands.literal("ui").executes(ctx -> {
-                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, "");
+                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, false, "");
                             return 1;
+                        }))
+                        .then(Commands.literal("cult").executes(ctx -> {
+                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, true, "");
+                            return 1;
+                        }))
+                        .then(Commands.literal("study").executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(
+                                    player.getServer(), player.getUUID());
+                            int studied = 0;
+                            for (CompanionAgent c : all) {
+                                if (c instanceof AiPlayerEntity ap) {
+                                    String msg = CompanionStudyService.studyInventory(ap, player, true);
+                                    if (!msg.isBlank()) {
+                                        player.sendSystemMessage(Component.literal("[AI修仙] " + ap.getName().getString() + "：" + msg)
+                                                .withStyle(ChatFormatting.AQUA));
+                                    }
+                                    studied++;
+                                }
+                            }
+                            if (studied == 0) {
+                                player.sendSystemMessage(Component.literal("[AI修仙] 当前没有在线的修仙 AI 伙伴。")
+                                        .withStyle(ChatFormatting.YELLOW));
+                            }
+                            return studied;
                         }))
                         .then(Commands.literal("cmd")
                                 .then(Commands.argument("action", StringArgumentType.greedyString()).executes(ctx -> {

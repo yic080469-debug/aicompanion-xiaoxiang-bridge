@@ -137,6 +137,16 @@ public final class XiaoxiangActionHandler {
             case "pill" -> handlePill(companion, arg, level, owner, finish);
             case "spell" -> handleSpell(companion, arg, level, owner, finish);
             case "autobuild" -> handleAutoBuild(companion, arg, actionAge, level, owner, finish);
+            case "study", "learn" -> {
+                if (companion instanceof AiPlayerEntity ap) {
+                    String msg = CompanionStudyService.studyInventory(ap, owner, true);
+                    if (!msg.isBlank()) {
+                        say(companion, msg, 130);
+                    }
+                }
+                companion.setTaskStatusText("");
+                finish.run();
+            }
             case "inspect", "status" -> handleInspect(companion, level, owner, finish);
             default -> {
                 say(companion, AiLocale.tr(companion.prefersChinese(), "未知的修仙指令：" + raw, "Unknown cultivation command: " + raw), 100);
