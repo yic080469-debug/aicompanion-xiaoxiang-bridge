@@ -18,14 +18,9 @@ public abstract class HudOverlayOffsetMixin {
             @Coerce Object state,
             CallbackInfo ci) {
         graphics.pose().pushPose();
-        int height = mc != null && mc.getWindow() != null ? mc.getWindow().getGuiScaledHeight() : 240;
-        if (width / 2 - 96 >= 176) {
-            float dx = 8.0f - (width - 168.0f - 8.0f);
-            float dy = Math.max(120.0f, height - 86.0f) - 8.0f;
-            graphics.pose().translate(dx, dy, 0.0f);
-        } else {
-            graphics.pose().translate(0.0f, 134.0f, 0.0f);
-        }
+        // Place cleanly on the right side directly below Xaero's Minimap & coordinates,
+        // avoiding the top-left cultivation HUD, middle-left quest log, and bottom-left chat box.
+        graphics.pose().translate(0.0f, 138.0f, 0.0f);
     }
 
     @Inject(method = "renderCompanionTrackerAndApiHud", at = @At("RETURN"))

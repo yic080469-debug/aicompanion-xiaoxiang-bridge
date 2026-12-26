@@ -15,7 +15,9 @@ import com.xiaoxiang.cultivation.cultivation.Physique;
 import com.xiaoxiang.cultivation.cultivation.SpiritRoot;
 import com.xiaoxiang.cultivation.cultivation.race.Race;
 import com.xiaoxiang.cultivation.event.CapabilityEvents;
+import com.xiaoxiang.cultivation.event.DifuDeathTransferQueue;
 import com.xiaoxiang.cultivation.event.IdentityDrawHandler;
+import com.xiaoxiang.cultivation.event.SoulStateHandler;
 import com.xiaoxiang.cultivation.registry.ModItems;
 import java.util.ArrayList;
 import java.util.List;
@@ -264,6 +266,9 @@ public final class CultivationCompanionGuards {
         boolean crossDim = actor.level() != targetLevel;
 
         Vec3 pos = findSafeNearbyPosition(owner, actor, slotIndex);
+        if (actor instanceof AiPlayerEntity ap) {
+            cureSoulStateIfNeeded(ap);
+        }
         companion.stopWork();
         boolean moved;
         try {
@@ -389,10 +394,59 @@ public final class CultivationCompanionGuards {
 
             boolean removedFatePlate = stripReincarnationFatePlates(aiPlayer);
             boolean clearedProtection = clearOriginProtectionState(aiPlayer);
-            if (modified || removedFatePlate || clearedProtection) {
+            boolean curedSoul = cureSoulStateData(aiPlayer, data);
+            if (modified || removedFatePlate || clearedProtection || curedSoul) {
                 CapabilityEvents.syncToClient(aiPlayer);
             }
+            if (curedSoul) {
+                SoulStateHandler.broadcastSouls(aiPlayer.getServer());
+            }
         });
+    }
+
+    public static boolean cureSoulStateIfNeeded(AiPlayerEntity aiPlayer) {
+        if (aiPlayer == null || aiPlayer.level().isClientSide()) {
+            return false;
+        }
+        boolean[] cured = new boolean[]{false};
+        CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+            if (cureSoulStateData(aiPlayer, data)) {
+                cured[0] = true;
+                CapabilityEvents.syncToClient(aiPlayer);
+                SoulStateHandler.broadcastSouls(aiPlayer.getServer());
+            }
+        });
+        return cured[0];
+    }
+
+    private static boolean cureSoulStateData(AiPlayerEntity aiPlayer, CultivationData data) {
+        CompoundTag pd = aiPlayer.getPersistentData();
+        boolean hadBridgeReturn = pd.getBoolean(DifuDeathTransferQueue.RETURN_TO_BRIDGE);
+        boolean hadPhase = pd.getBoolean("xxcSoulPhaseApplied");
+        boolean stuck = data.isSoulState()
+                || data.isReincarnationPending()
+                || data.isSoulDeathChoicePending()
+                || hadBridgeReturn
+                || hadPhase;
+        if (!stuck) {
+            return false;
+        }
+        DifuDeathTransferQueue.cancelPlayer(aiPlayer.getUUID());
+        DifuDeathTransferQueue.clearLegacyDeathState(data);
+        data.setSoulState(false);
+        data.setReincarnationPending(false);
+        data.setReincarnationReady(false);
+        data.setDifuTicks(0);
+        pd.remove(DifuDeathTransferQueue.RETURN_TO_BRIDGE);
+        pd.remove("xxcSoulPhaseApplied");
+        pd.remove("xxcSoulPhasePrevNoGravity");
+        pd.remove("xxcSoulPhasePrevNoPhysics");
+        aiPlayer.noPhysics = false;
+        aiPlayer.setNoGravity(false);
+        AiCompanionXiaoxiangMod.LOGGER.info(
+                "[AI Companion x Xiaoxiang] Cured stuck difu/soul state on AI teammate {}",
+                aiPlayer.getName().getString());
+        return true;
     }
 
     private static SpiritRoot pickDeterministicSpiritRoot(AiPlayerEntity aiPlayer) {

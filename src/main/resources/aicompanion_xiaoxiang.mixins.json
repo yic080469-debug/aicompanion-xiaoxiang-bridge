@@ -12,6 +12,8 @@
     "AiActionExecutorMixin",
     "FormationPassageMixin",
     "PlayerReviveGuardMixin",
+    "SoulStateGuardMixin",
+    "DifuTransferGuardMixin",
     "AiGirlPersonaResolverMixin",
     "AiCompanionManagerVisualsMixin"
   ],
