@@ -4,18 +4,25 @@ import com.aicompanion.entity.AiCompanionEntity;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
+import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterService;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.xiaoxiang.cultivation.block.formation.DomeShellScheduler;
+import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
+import com.xiaoxiang.cultivation.cultivation.QiElement;
+import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
+import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -86,6 +93,13 @@ public final class XiaoxiangAiCommands {
                             CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, true, "");
                             return 1;
                         }))
+                        .then(Commands.literal("equip")
+                                .executes(ctx -> openEquipment(ctx.getSource().getPlayerOrException(), ""))
+                                .then(Commands.argument("name", StringArgumentType.greedyString())
+                                        .executes(ctx -> openEquipment(
+                                                ctx.getSource().getPlayerOrException(),
+                                                StringArgumentType.getString(ctx, "name")))))
+                        .then(Commands.literal("qi").executes(ctx -> inspectAmbientQi(ctx.getSource().getPlayerOrException())))
                         .then(Commands.literal("study").executes(ctx -> {
                             ServerPlayer player = ctx.getSource().getPlayerOrException();
                             List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(
@@ -151,6 +165,68 @@ public final class XiaoxiangAiCommands {
         }
         player.sendSystemMessage(Component.literal("[AI伙伴] 未找到可复活的启用伙伴，请检查 F6 → 人员管理 或 API 设置。").withStyle(ChatFormatting.YELLOW));
         return 0;
+    }
+
+    private static int openEquipment(ServerPlayer player, String nameQuery) {
+        List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        if (all.isEmpty()) {
+            player.sendSystemMessage(Component.literal("[AI装备] 当前没有在线伙伴，可先输入 /xxai revive 召唤。")
+                    .withStyle(ChatFormatting.YELLOW));
+            return 0;
+        }
+        CompanionAgent chosen = all.get(0);
+        String q = nameQuery == null ? "" : nameQuery.strip().toLowerCase(Locale.ROOT);
+        if (!q.isEmpty()) {
+            for (CompanionAgent c : all) {
+                if (c.asEntity().getName().getString().toLowerCase(Locale.ROOT).contains(q)) {
+                    chosen = c;
+                    break;
+                }
+            }
+        }
+        if (chosen.asEntity().level() != player.serverLevel()) {
+            CultivationCompanionGuards.recallSingleCompanion(player, chosen, 0);
+        }
+        CompanionEquipmentMenu.openFor(player, chosen);
+        return 1;
+    }
+
+    private static int inspectAmbientQi(ServerPlayer player) {
+        ServerLevel level = player.serverLevel();
+        NaturalQiSpawner.LocalQiReading selfReading = NaturalQiSpawner.localReading(level, player.blockPosition());
+        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT,
+                "[灵气检测] 你当前位置：%.1f 灵气球/秒（%s · 主灵气：%s）",
+                selfReading.orbsPerSecond(),
+                XiaoxiangActionHandler.describeQiLevel(selfReading.orbsPerSecond()),
+                selfReading.dominantElement().displayName().getString()))
+                .withStyle(ChatFormatting.AQUA));
+        BlockPos bestCushion = XiaoxiangActionHandler.findBestQiCushion(level, player.blockPosition(), null, 20, 6);
+        if (bestCushion != null) {
+            double cQi = NaturalQiSpawner.localReading(level, bestCushion).orbsPerSecond();
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT,
+                    "  附近灵气最浓空闲蒲团：(%d, %d, %d)，灵气 %.1f/秒（%s）",
+                    bestCushion.getX(), bestCushion.getY(), bestCushion.getZ(),
+                    cQi, XiaoxiangActionHandler.describeQiLevel(cQi)))
+                    .withStyle(ChatFormatting.GREEN));
+        } else {
+            player.sendSystemMessage(Component.literal("  附近 20 格内暂无空闲蒲团（放上蒲团可让伙伴坐上去修炼/渡劫）。")
+                    .withStyle(ChatFormatting.GRAY));
+        }
+        for (CompanionAgent c : CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID())) {
+            if (c instanceof AiPlayerEntity ap && ap.level() instanceof ServerLevel sl) {
+                double aQi = NaturalQiSpawner.localReading(sl, ap.blockPosition()).orbsPerSecond();
+                boolean onCushion = XiaoxiangActionHandler.isSeatedOnValidCushion(ap, sl);
+                String eff = CultivationCapability.get((Player) ap)
+                        .map(d -> String.format(Locale.ROOT, "x%.1f", PlayerQiConsumer.cultivationEfficiencyPerParticleAverage((Player) ap, d, QiElement.PURE)))
+                        .orElse("x1.0");
+                player.sendSystemMessage(Component.literal(String.format(Locale.ROOT,
+                        "  伙伴「%s」：环境灵气 %.1f/秒（%s）| 吸灵效率 %s | %s",
+                        ap.getName().getString(), aQi, XiaoxiangActionHandler.describeQiLevel(aQi),
+                        eff, onCushion ? "正坐于蒲团上" : "未坐蒲团"))
+                        .withStyle(ChatFormatting.GOLD));
+            }
+        }
+        return 1;
     }
 
     private static int purgeBarriers(ServerPlayer player, int radius) {

@@ -16,7 +16,8 @@
     "DifuTransferGuardMixin",
     "AiGirlPersonaResolverMixin",
     "AiCompanionManagerVisualsMixin",
-    "AiPlayerReviveMixin"
+    "AiPlayerReviveMixin",
+    "CushionMountGuardMixin"
   ],
   "client": [
     "HudOverlayOffsetMixin",

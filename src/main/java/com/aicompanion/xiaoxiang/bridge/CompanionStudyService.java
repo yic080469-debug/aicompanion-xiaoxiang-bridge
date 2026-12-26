@@ -1,9 +1,11 @@
 package com.aicompanion.xiaoxiang.bridge;
 
 import com.aicompanion.entity.AiPlayerEntity;
+import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.xiaoxiang.AiCompanionXiaoxiangMod;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
+import com.xiaoxiang.cultivation.cultivation.HongmengPurpleQi;
 import com.xiaoxiang.cultivation.cultivation.RealmLearningRules;
 import com.xiaoxiang.cultivation.cultivation.SpiritRootBonusHelper;
 import com.xiaoxiang.cultivation.cultivation.refining.RefiningKnowledgeService;
@@ -15,11 +17,13 @@ import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import com.xiaoxiang.cultivation.cultivation.technique.TechniqueLoadoutHelper;
 import com.xiaoxiang.cultivation.cultivation.technique.TechniquePrerequisites;
 import com.xiaoxiang.cultivation.event.CapabilityEvents;
+import com.xiaoxiang.cultivation.inventory.TreasureItemPredicate;
 import com.xiaoxiang.cultivation.item.CustomSpellBookItem;
 import com.xiaoxiang.cultivation.item.RefiningBlueprintItem;
 import com.xiaoxiang.cultivation.item.RuneInsightItem;
 import com.xiaoxiang.cultivation.item.SpellBookItem;
 import com.xiaoxiang.cultivation.item.TechniqueBookItem;
+import com.xiaoxiang.cultivation.util.SectTokenAccessCache;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,10 +38,14 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.item.TieredItem;
 
 /**
  * Lets AI companions genuinely cultivate in Xiaoxiang Cultivation World:
@@ -262,22 +270,47 @@ public final class CompanionStudyService {
     }
 
     /**
-     * Toggles equipping/unequipping a learned technique on an AI companion from the UI.
+     * Manages equipping, promoting to main slot (slot 0), replacing, or unequipping a learned technique.
+     * Supports prefixes:
+     * - "unequip:<id>" -> unequip technique (keeps at least 1 equipped)
+     * - "main:<id>"    -> promote or replace directly into Slot 0 (主修功法)
+     * - "<id>"         -> if unequipped: equip (or replace Slot 0 if full); if auxiliary: promote to Slot 0
      */
-    public static String toggleTechnique(AiPlayerEntity aiPlayer, String techId) {
-        if (aiPlayer == null || techId == null || techId.isBlank()) {
-            return "无效的功法 ID。";
+    public static String toggleTechnique(AiPlayerEntity aiPlayer, String rawCommand) {
+        if (aiPlayer == null || rawCommand == null || rawCommand.isBlank()) {
+            return "无效的功法指令。";
         }
         CultivationData data = CultivationCapability.get((Player) aiPlayer).orElse(null);
         if (data == null) {
             return "无法读取该伙伴的修仙数据。";
         }
-        Technique tech = Technique.byId(Technique.normalizeId(techId));
+        String mode = "smart";
+        String rawId = rawCommand.strip();
+        if (rawId.startsWith("unequip:")) {
+            mode = "unequip";
+            rawId = rawId.substring("unequip:".length()).strip();
+        } else if (rawId.startsWith("main:")) {
+            mode = "main";
+            rawId = rawId.substring("main:".length()).strip();
+        }
+        Technique tech = Technique.byId(Technique.normalizeId(rawId));
         if (tech == null || !data.getLearnedTechniques().contains(tech.id())) {
             return "该伙伴尚未学会此功法。";
         }
         String name = tech.displayName().getString();
-        if (data.isTechniqueEquipped(tech.id())) {
+        List<String> slots = data.getEquippedTechniqueSlots();
+        int currentSlot = -1;
+        for (int i = 0; i < slots.size(); i++) {
+            if (tech.id().equals(slots.get(i))) {
+                currentSlot = i;
+                break;
+            }
+        }
+
+        if ("unequip".equals(mode)) {
+            if (currentSlot < 0) {
+                return "功法《" + name + "》当前未装备。";
+            }
             if (data.getEquippedTechniqueIds().size() <= 1) {
                 return "至少需要保留 1 部主修功法，否则无法吸收灵气修炼。";
             }
@@ -285,12 +318,36 @@ public final class CompanionStudyService {
             CapabilityEvents.syncToClient(aiPlayer);
             return "已卸下功法《" + name + "》。";
         }
+
+        if ("main".equals(mode) || currentSlot > 0) {
+            if (!TechniqueLoadoutHelper.canEquipForCurrentState(data, tech)) {
+                return "当前状态无法装备功法《" + name + "》。";
+            }
+            CultivationData.TechniqueSlotActionResult res;
+            if (currentSlot > 0) {
+                res = data.applyTechniqueSlotAction(
+                        CultivationData.TechniqueSlotAction.MOVE_OR_SWAP, currentSlot, 0, tech.id());
+            } else {
+                res = data.applyTechniqueSlotAction(
+                        CultivationData.TechniqueSlotAction.PLACE_OR_REPLACE, -1, 0, tech.id());
+            }
+            if (res == CultivationData.TechniqueSlotActionResult.APPLIED) {
+                CapabilityEvents.syncToClient(aiPlayer);
+                aiPlayer.showSpeechBubble("已切换主修功法为《" + name + "》！", 100);
+                return "已将主修功法替换为《" + name + "》！";
+            }
+            return "无法将《" + name + "》设为主修功法（" + res.name() + "）。";
+        }
+
+        if (currentSlot == 0) {
+            return "《" + name + "》已是当前主修功法（点其他功法可替换，按住 Shift+左键可卸下辅修）。";
+        }
+
         if (!TechniqueLoadoutHelper.canEquipForCurrentState(data, tech)) {
             return "当前状态无法装备功法《" + name + "》。";
         }
         CultivationData.TechniqueEquipResult res = data.equipTechnique(tech.id());
         if (res == CultivationData.TechniqueEquipResult.CAPACITY_FULL) {
-            // Replace slot 0 if full so user can effortlessly switch main technique
             CultivationData.TechniqueSlotActionResult replace = data.applyTechniqueSlotAction(
                     CultivationData.TechniqueSlotAction.PLACE_OR_REPLACE, -1, 0, tech.id());
             if (replace == CultivationData.TechniqueSlotActionResult.APPLIED) {
@@ -298,7 +355,7 @@ public final class CompanionStudyService {
                 aiPlayer.showSpeechBubble("已改为主修功法《" + name + "》！", 100);
                 return "功法槽已满，已将主修功法替换为《" + name + "》！";
             }
-            return "功法槽位已满，请先点击卸下某部功法后再装备《" + name + "》。";
+            return "功法槽位已满，请先按住 Shift+左键卸下某部辅修功法后再装备《" + name + "》。";
         }
         if (res == CultivationData.TechniqueEquipResult.EQUIPPED) {
             CapabilityEvents.syncToClient(aiPlayer);
@@ -306,6 +363,130 @@ public final class CompanionStudyService {
             return "已装备功法《" + name + "》！";
         }
         return "功法《" + name + "》装备结果：" + res.name();
+    }
+
+    /**
+     * Automatically equips the best armor, mainhand weapon (if empty), and compatible
+     * Xiaoxiang treasures / accessories / storage bag from the companion's backpack.
+     */
+    public static String autoEquipBestGear(CompanionAgent companion) {
+        if (companion == null) {
+            return "未找到目标伙伴。";
+        }
+        companion.equipBestArmorFromInventory();
+        int cultEquipped = 0;
+        boolean equippedWeapon = false;
+        if (companion instanceof AiPlayerEntity ap) {
+            Inventory inv = ap.getInventory();
+            // Fill empty mainhand with best sword/weapon from backpack
+            if (ap.getMainHandItem().isEmpty()) {
+                int bestIdx = -1;
+                int bestScore = 0;
+                for (int i = 0; i < 36; i++) {
+                    ItemStack s = inv.getItem(i);
+                    if (s.isEmpty()) continue;
+                    int score = s.getItem() instanceof SwordItem ? 100 : (s.getItem() instanceof TieredItem ? 50 : 0);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx >= 0) {
+                    ap.setItemSlot(EquipmentSlot.MAINHAND, inv.removeItem(bestIdx, 1));
+                    equippedWeapon = true;
+                }
+            }
+            CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
+            if (data != null) {
+                for (int bag = 0; bag < 36; bag++) {
+                    ItemStack s = inv.getItem(bag);
+                    if (s.isEmpty()) continue;
+                    int targetSlot = findEmptyCultivationSlotFor(data, s);
+                    if (targetSlot >= 0) {
+                        ItemStack one = s.split(1);
+                        if (s.isEmpty()) {
+                            inv.setItem(bag, ItemStack.EMPTY);
+                        }
+                        data.setEquipmentSlot(targetSlot, one);
+                        cultEquipped++;
+                    }
+                }
+                if (cultEquipped > 0) {
+                    SectTokenAccessCache.invalidatePlayer(ap);
+                    CapabilityEvents.syncToClient(ap);
+                }
+            }
+        }
+        String name = companion.asEntity().getName().getString();
+        if (cultEquipped > 0 || equippedWeapon) {
+            return "已为「" + name + "」自动换上最优护甲"
+                    + (equippedWeapon ? "、武器" : "")
+                    + (cultEquipped > 0 ? "与 " + cultEquipped + " 件修仙法宝/饰品" : "") + "！";
+        }
+        return "已为「" + name + "」检查并穿戴背包内最优护甲与可用装备。";
+    }
+
+    private static int findEmptyCultivationSlotFor(CultivationData data, ItemStack stack) {
+        if (TreasureItemPredicate.isStorageBag(stack)) {
+            int s = CultivationData.STORAGE_BAG_SLOT;
+            return data.isEquipmentSlotUnlocked(s) && !HongmengPurpleQi.locked(data, s) && data.getEquipmentSlot(s).isEmpty() ? s : -1;
+        }
+        if (TreasureItemPredicate.isAccessory(stack)) {
+            for (int i = 4; i < 12; i++) {
+                if (data.isEquipmentSlotUnlocked(i) && !HongmengPurpleQi.locked(data, i)
+                        && data.getEquipmentSlot(i).isEmpty()
+                        && TreasureItemPredicate.mayPlaceInEquipmentSlot(i, stack)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+        if (TreasureItemPredicate.isTreasure(stack)) {
+            for (int i = 0; i < 4; i++) {
+                if (data.isEquipmentSlotUnlocked(i) && !HongmengPurpleQi.locked(data, i)
+                        && data.getEquipmentSlot(i).isEmpty()
+                        && TreasureItemPredicate.mayPlaceInEquipmentSlot(i, stack)) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    public static String summarizeEquipment(CompanionAgent companion) {
+        if (companion == null) {
+            return "无装备";
+        }
+        LivingEntity actor = companion.asEntity();
+        int armorCount = 0;
+        for (EquipmentSlot s : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+            if (!actor.getItemBySlot(s).isEmpty()) {
+                armorCount++;
+            }
+        }
+        ItemStack main = actor.getMainHandItem();
+        String mainName = main.isEmpty() ? "空手" : main.getHoverName().getString();
+        if (mainName.length() > 8) {
+            mainName = mainName.substring(0, 7) + "…";
+        }
+        if (actor instanceof AiPlayerEntity ap) {
+            CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
+            if (data != null) {
+                int treasures = 0;
+                for (int i = 0; i < 4; i++) {
+                    if (!data.getEquipmentSlot(i).isEmpty()) treasures++;
+                }
+                int accessories = 0;
+                for (int i = 4; i < 12; i++) {
+                    if (!data.getEquipmentSlot(i).isEmpty()) accessories++;
+                }
+                boolean hasNatal = !data.getNatalTreasure().isEmpty();
+                return "护甲" + armorCount + "/4·手:" + mainName
+                        + "·法宝" + treasures + "/4·饰" + accessories
+                        + (hasNatal ? "·有本命" : "");
+            }
+        }
+        return "护甲" + armorCount + "/4·主手:" + mainName;
     }
 
     private static boolean tryEquipOrUpgradeTechnique(AiPlayerEntity aiPlayer, CultivationData data, Technique tech) {

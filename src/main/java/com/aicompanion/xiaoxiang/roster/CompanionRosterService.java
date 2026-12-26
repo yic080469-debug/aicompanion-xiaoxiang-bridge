@@ -13,14 +13,19 @@ import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.persona.AiGirlPersonaResolver;
 import com.aicompanion.xiaoxiang.bridge.CompanionStudyService;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
+import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
 import com.aicompanion.xiaoxiang.network.XiaoxiangNetwork;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
+import com.xiaoxiang.cultivation.cultivation.QiElement;
+import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
 import com.xiaoxiang.cultivation.cultivation.technique.Technique;
+import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -32,6 +37,7 @@ import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -451,6 +457,21 @@ public final class CompanionRosterService {
             AiCompanionMod.manager().openMaidBackpack(player, target);
             return;
         }
+        if ("OPEN_EQUIPMENT".equals(code)) {
+            CompanionAgent target = targets.get(0);
+            if (target.asEntity().level() != player.serverLevel()) {
+                CultivationCompanionGuards.recallSingleCompanion(player, target, 0);
+            }
+            CompanionEquipmentMenu.openFor(player, target);
+            return;
+        }
+        if ("AUTO_EQUIP_BEST".equals(code)) {
+            CompanionAgent target = targets.get(0);
+            String msg = CompanionStudyService.autoEquipBestGear(target);
+            player.sendSystemMessage(Component.literal("[AI装备] " + msg).withStyle(ChatFormatting.GREEN));
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
 
         AiActionCommand cmd;
         String label;
@@ -598,6 +619,13 @@ public final class CompanionRosterService {
         long maxProg = 100L;
         boolean canBreak = false;
         boolean meditating = false;
+        boolean onCushion = false;
+        boolean inTribulation = false;
+        int tribRemaining = 0;
+        float ambientQi = 0.0F;
+        float qiEfficiency = 1.0F;
+        String domQiElement = "纯灵";
+        String equipSummary = "未在场";
         long curQi = 0L;
         long maxQi = 100L;
         String rootName = "未知";
@@ -615,11 +643,20 @@ public final class CompanionRosterService {
             dist = sameDim ? Math.round(actor.distanceTo(owner)) : -1;
             hp = actor.getHealth();
             maxHp = actor.getMaxHealth();
+            equipSummary = CompanionStudyService.summarizeEquipment(live);
+            if (actor.level() instanceof ServerLevel sl) {
+                NaturalQiSpawner.LocalQiReading reading = NaturalQiSpawner.localReading(sl, actor.blockPosition());
+                ambientQi = (float) reading.orbsPerSecond();
+                domQiElement = reading.dominantElement().displayName().getString();
+            }
             String statusText = live.taskStatusText();
             task = (statusText != null && !statusText.isBlank())
                     ? statusText
                     : formatActionLabel(live.action().type());
             if (actor instanceof AiPlayerEntity ap) {
+                if (ap.level() instanceof ServerLevel sl) {
+                    onCushion = XiaoxiangActionHandler.isSeatedOnValidCushion(ap, sl);
+                }
                 CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
                 if (data != null) {
                     realm = CultivationCompanionGuards.formatRealmSummary(data);
@@ -627,6 +664,10 @@ public final class CompanionRosterService {
                     maxProg = Math.max(1L, data.getMaxCultivation());
                     canBreak = data.canBreakthrough();
                     meditating = data.isMeditating();
+                    inTribulation = data.isInTribulation();
+                    tribRemaining = data.getTribulationStrikesRemaining();
+                    qiEfficiency = (float) PlayerQiConsumer.cultivationEfficiencyPerParticleAverage(
+                            (Player) ap, data, QiElement.PURE);
                     curQi = data.getCurrentQi();
                     maxQi = Math.max(1L, data.getMaxQi());
                     rootName = Component.translatable(data.getSpiritRoot().translationKey()).getString();
@@ -682,6 +723,13 @@ public final class CompanionRosterService {
                 maxProg,
                 canBreak,
                 meditating,
+                onCushion,
+                inTribulation,
+                tribRemaining,
+                ambientQi,
+                qiEfficiency,
+                domQiElement,
+                equipSummary,
                 curQi,
                 maxQi,
                 rootName,

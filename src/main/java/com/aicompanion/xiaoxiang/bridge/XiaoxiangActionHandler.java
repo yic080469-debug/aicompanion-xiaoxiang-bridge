@@ -7,6 +7,7 @@ import com.aicompanion.persona.AiGirlAnimState;
 import com.aicompanion.util.AiLocale;
 import com.aicompanion.xiaoxiang.AiCompanionXiaoxiangMod;
 import com.xiaoxiang.cultivation.block.BlockVariantMatcher;
+import com.xiaoxiang.cultivation.block.CushionBlock;
 import com.xiaoxiang.cultivation.block.TalismanTableBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyCoreBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyFurnaceStructure;
@@ -15,15 +16,18 @@ import com.xiaoxiang.cultivation.block.formation.FormationCorePlateBlockEntity;
 import com.xiaoxiang.cultivation.block.formation.FormationFlagBlock;
 import com.xiaoxiang.cultivation.block.refining.RefiningCoreBlockEntity;
 import com.xiaoxiang.cultivation.block.refining.RefiningFurnaceStructure;
+import com.xiaoxiang.cultivation.cultivation.BreakthroughAdmission;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.PhysiqueBonusHelper;
+import com.xiaoxiang.cultivation.cultivation.QiElement;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyBatchResult;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyOutcomeProfile;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyOutputCapacity;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRank;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
+import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellPrerequisites;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
@@ -34,7 +38,10 @@ import com.xiaoxiang.cultivation.cultivation.talisman.TalismanGlyphCatalog;
 import com.xiaoxiang.cultivation.cultivation.talisman.TalismanPlan;
 import com.xiaoxiang.cultivation.cultivation.talisman.TalismanUseMode;
 import com.xiaoxiang.cultivation.cultivation.technique.TechniqueBonusHelper;
+import com.xiaoxiang.cultivation.entity.SeatEntity;
+import com.xiaoxiang.cultivation.event.BreakthroughAnimationHandler;
 import com.xiaoxiang.cultivation.event.CapabilityEvents;
+import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import com.xiaoxiang.cultivation.inventory.TalismanDrawingMenu;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
@@ -50,8 +57,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -71,6 +81,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.registries.ForgeRegistries;
 
@@ -94,6 +105,9 @@ public final class XiaoxiangActionHandler {
         }
         STATES.remove(companion.asEntity().getUUID());
         if (companion instanceof AiPlayerEntity aiPlayer) {
+            if (aiPlayer.getVehicle() instanceof SeatEntity) {
+                aiPlayer.stopRiding();
+            }
             CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
                 if (data.isMeditating()) {
                     data.setMeditating(false);
@@ -130,7 +144,7 @@ public final class XiaoxiangActionHandler {
 
         switch (verb) {
             case "meditate" -> handleMeditate(companion, arg, actionAge, level, owner, finish);
-            case "breakthrough" -> handleBreakthrough(companion, level, owner, finish);
+            case "breakthrough", "tribulation" -> handleBreakthrough(companion, actionAge, level, owner, finish);
             case "refine", "alchemy" -> handleRefine(companion, arg, actionAge, level, owner, finish);
             case "talisman" -> handleTalisman(companion, arg, actionAge, level, owner, finish);
             case "formation" -> handleFormation(companion, arg, actionAge, level, owner, finish);
@@ -157,7 +171,7 @@ public final class XiaoxiangActionHandler {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Meditation
+    // 1. Ambient-Qi-Aware Meditation & Cushion Mounting (蒲团打坐)
     // -------------------------------------------------------------------------
     private static void handleMeditate(
             CompanionAgent companion,
@@ -180,28 +194,107 @@ public final class XiaoxiangActionHandler {
             return;
         }
         if ("stop".equalsIgnoreCase(arg)) {
+            if (aiPlayer.getVehicle() instanceof SeatEntity) {
+                aiPlayer.stopRiding();
+            }
             if (data.isMeditating()) {
                 data.setMeditating(false);
                 CapabilityEvents.syncToClient(aiPlayer);
             }
             aiPlayer.setAnimState(AiGirlAnimState.IDLE);
-            say(companion, AiLocale.tr(zh, "已收功停止打坐。", "Stopped meditating."), 100);
+            say(companion, AiLocale.tr(zh, "已起身收功停止打坐。", "Stood up and stopped meditating."), 100);
             companion.setTaskStatusText("");
             finish.run();
             return;
         }
 
-        // Self-defense safety check: stop meditating if a hostile monster is right next to us
-        if (actionAge % 20 == 0) {
+        // Self-defense safety check: stop meditating if a hostile monster is right next to us (unless in tribulation)
+        if (actionAge % 20 == 0 && !data.isInTribulation()) {
             List<Monster> nearbyThreats = level.getEntitiesOfClass(
                     Monster.class,
                     aiPlayer.getBoundingBox().inflate(4.5),
                     m -> m.isAlive() && aiPlayer.hasLineOfSight(m));
             if (!nearbyThreats.isEmpty()) {
+                if (aiPlayer.getVehicle() instanceof SeatEntity) {
+                    aiPlayer.stopRiding();
+                }
                 data.setMeditating(false);
                 CapabilityEvents.syncToClient(aiPlayer);
-                say(companion, AiLocale.tr(zh, "附近有敌袭，我先收功迎敌！", "Hostile nearby! Ending meditation to defend!"), 120);
+                say(companion, AiLocale.tr(zh, "附近有敌袭，我先起身迎敌！", "Hostile nearby! Ending meditation to defend!"), 120);
                 companion.interruptWith(AiActionCommand.of(AiActionCommand.ActionType.DEFEND_PLAYER));
+                return;
+            }
+        }
+
+        TaskState st = stateOf(companion);
+        boolean onCushion = isSeatedOnValidCushion(aiPlayer, level);
+
+        // Step A: Seek the highest-Qi unoccupied CushionBlock (or place one from backpack)
+        if (!onCushion && !st.cushionSearchExhausted) {
+            if (st.targetPos == null || !isUnoccupiedCushion(level, st.targetPos, aiPlayer)) {
+                BlockPos bestCushion = findBestQiCushion(level, aiPlayer.blockPosition(), aiPlayer, 20, 6);
+                if (bestCushion == null) {
+                    bestCushion = tryPlaceCushionFromBag(aiPlayer, level, owner);
+                }
+                st.targetPos = bestCushion;
+                if (st.targetPos == null) {
+                    st.cushionSearchExhausted = true;
+                    // No cushion available: seek the highest ambient Qi spot nearby instead
+                    st.highQiSpot = findHighestQiSpotNearby(level, aiPlayer.blockPosition(), aiPlayer);
+                }
+            }
+            if (st.targetPos != null) {
+                double distSq = aiPlayer.getEyePosition().distanceToSqr(Vec3.atCenterOf(st.targetPos));
+                if (distSq > 9.0) {
+                    if (actionAge > PATH_TIMEOUT_TICKS) {
+                        st.targetPos = null;
+                        st.cushionSearchExhausted = true;
+                    } else {
+                        companion.setTaskStatusText(AiLocale.tr(zh, "寻找灵气蒲团打坐…", "Walking to Qi cushion…"));
+                        Vec3 center = Vec3.atCenterOf(st.targetPos);
+                        companion.lookAtPos(center.x, center.y, center.z);
+                        if (actionAge % 10 == 0) {
+                            companion.moveToward(center.x, st.targetPos.getY(), center.z, 1.05);
+                        }
+                        return;
+                    }
+                } else {
+                    if (mountCushion(aiPlayer, level, st.targetPos)) {
+                        onCushion = true;
+                        NaturalQiSpawner.LocalQiReading reading = NaturalQiSpawner.localReading(level, st.targetPos);
+                        double eff = PlayerQiConsumer.cultivationEfficiencyPerParticleAverage((Player) aiPlayer, data, QiElement.PURE);
+                        say(companion, AiLocale.tr(zh,
+                                String.format(Locale.ROOT, "已坐上蒲团打坐！此处灵气 %.1f/秒（%s），吸收效率 x%.1f～",
+                                        reading.orbsPerSecond(), describeQiLevel(reading.orbsPerSecond()), eff),
+                                String.format(Locale.ROOT, "Seated on cushion! Ambient Qi %.1f/s (x%.1f efficiency).",
+                                        reading.orbsPerSecond(), eff)), 140);
+                    } else {
+                        st.targetPos = null;
+                        st.cushionSearchExhausted = true;
+                    }
+                }
+            }
+        }
+
+        // Step B: If no cushion found, walk to the highest ambient Qi spot nearby (once)
+        if (!onCushion && st.highQiSpot != null && !st.reachedQiSpot) {
+            double distSq = aiPlayer.position().distanceToSqr(Vec3.atBottomCenterOf(st.highQiSpot));
+            if (distSq > 4.0 && actionAge < 140) {
+                companion.setTaskStatusText(AiLocale.tr(zh, "前往灵气浓郁处修炼…", "Moving to richer Qi spot…"));
+                if (actionAge % 10 == 0) {
+                    companion.moveToward(st.highQiSpot.getX() + 0.5, st.highQiSpot.getY(), st.highQiSpot.getZ() + 0.5, 1.05);
+                }
+                return;
+            }
+            st.reachedQiSpot = true;
+        }
+
+        // Periodically re-check if the player placed a new cushion nearby while ground-meditating
+        if (!onCushion && actionAge > 0 && actionAge % 120 == 0) {
+            BlockPos newCushion = findBestQiCushion(level, aiPlayer.blockPosition(), aiPlayer, 16, 5);
+            if (newCushion != null) {
+                st.targetPos = newCushion;
+                st.cushionSearchExhausted = false;
                 return;
             }
         }
@@ -211,31 +304,47 @@ public final class XiaoxiangActionHandler {
             data.setMeditating(true);
             CapabilityEvents.syncToClient(aiPlayer);
             aiPlayer.setAnimState(AiGirlAnimState.SITTING);
-            say(companion, AiLocale.tr(zh, "正在盘膝打坐修炼中，有事随时叫我～", "Meditating and absorbing qi—call me anytime!"), 120);
+            NaturalQiSpawner.LocalQiReading reading = NaturalQiSpawner.localReading(level, aiPlayer.blockPosition());
+            if (!onCushion) {
+                say(companion, AiLocale.tr(zh,
+                        String.format(Locale.ROOT, "此处灵气 %.1f/秒（%s），我先盘膝吐纳修炼（放个蒲团给我效率更高哦！）",
+                                reading.orbsPerSecond(), describeQiLevel(reading.orbsPerSecond())),
+                        String.format(Locale.ROOT, "Meditating here (Qi %.1f/s). Place a cushion nearby for bonus speed!",
+                                reading.orbsPerSecond())), 140);
+            }
+        } else {
+            aiPlayer.setAnimState(AiGirlAnimState.SITTING);
+        }
+
+        // Keep tribulation care active if meditating during a tribulation
+        if (data.isInTribulation() && actionAge % 10 == 0) {
+            CultivationCompanionGuards.tickTribulationCare(aiPlayer, data);
         }
 
         if (actionAge % 40 == 0) {
             String realm = CultivationCompanionGuards.formatRealmSummary(data);
             long maxProg = Math.max(1L, data.getMaxCultivation());
             int pct = (int) Math.min(100L, (data.getCultivationProgress() * 100L) / maxProg);
+            NaturalQiSpawner.LocalQiReading reading = NaturalQiSpawner.localReading(level, aiPlayer.blockPosition());
+            String prefix = onCushion ? "蒲团打坐" : "原地吐纳";
             companion.setTaskStatusText(AiLocale.tr(zh,
-                    "打坐修炼 · " + realm + " " + pct + "%",
-                    "Meditating · " + realm + " " + pct + "%"));
-            level.sendParticles(ParticleTypes.ENCHANT, aiPlayer.getX(), aiPlayer.getY() + 1.1, aiPlayer.getZ(), 4, 0.35, 0.25, 0.35, 0.02);
+                    String.format(Locale.ROOT, "%s · %s %d%% · 灵气%.1f/s", prefix, realm, pct, reading.orbsPerSecond()),
+                    String.format(Locale.ROOT, "%s · %s %d%% · Qi %.1f/s", onCushion ? "Cushion" : "Meditating", realm, pct, reading.orbsPerSecond())));
+            level.sendParticles(ParticleTypes.ENCHANT, aiPlayer.getX(), aiPlayer.getY() + 1.1, aiPlayer.getZ(), onCushion ? 6 : 4, 0.35, 0.25, 0.35, 0.02);
 
-            TaskState st = stateOf(companion);
             if (data.canBreakthrough() && !st.notifiedBreakthrough) {
                 st.notifiedBreakthrough = true;
-                say(companion, AiLocale.tr(zh, "我修为已经圆满啦，随时可以尝试突破！", "My cultivation progress is full—ready for breakthrough!"), 160);
+                say(companion, AiLocale.tr(zh, "我修为已经圆满啦，随时可以渡劫突破！", "My cultivation progress is full—ready for breakthrough!"), 160);
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 2. Breakthrough
+    // 2. Breakthrough & Cushion Tribulation (蒲团渡劫 / 破境守护)
     // -------------------------------------------------------------------------
     private static void handleBreakthrough(
             CompanionAgent companion,
+            int actionAge,
             ServerLevel level,
             ServerPlayer owner,
             Runnable finish) {
@@ -252,31 +361,145 @@ public final class XiaoxiangActionHandler {
             finish.run();
             return;
         }
-        if (data.isMeditating()) {
-            data.setMeditating(false);
+
+        TaskState st = stateOf(companion);
+
+        // Phase 2: Actively monitoring ongoing tribulation or breakthrough lotus animation
+        if (st.breakthroughTriggered || data.isInTribulation() || BreakthroughAnimationHandler.pending(data)) {
+            st.breakthroughTriggered = true;
+            aiPlayer.stopMoving();
+            if (data.isInTribulation()) {
+                if (actionAge % 10 == 0) {
+                    CultivationCompanionGuards.tickTribulationCare(aiPlayer, data);
+                }
+                int waves = data.getTribulationStrikesRemaining();
+                companion.setTaskStatusText(AiLocale.tr(zh,
+                        "渡劫中 · 剩余 " + waves + " 波天劫",
+                        "Tribulation · " + waves + " waves left"));
+                return;
+            }
+            if (BreakthroughAnimationHandler.pending(data)) {
+                companion.setTaskStatusText(AiLocale.tr(zh, "破境凝聚中…", "Ascending…"));
+                return;
+            }
+            // Finished tribulation / ascension!
+            String after = CultivationCompanionGuards.formatRealmSummary(data);
+            if (st.realmBeforeBreakthrough != null && !st.realmBeforeBreakthrough.equals(after)) {
+                String msg = AiLocale.tr(zh, "渡劫破境成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Reached " + after + "!");
+                say(companion, msg, 180);
+                companion.triggerHappy(90);
+                if (owner != null) {
+                    owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                            .withStyle(ChatFormatting.GOLD));
+                }
+            } else {
+                say(companion, AiLocale.tr(zh, "本次突破尝试已结束（当前境界：" + after + "）。", "Breakthrough attempt finished (currently " + after + ")."), 150);
+            }
+            CapabilityEvents.syncToClient(aiPlayer);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
         }
+
+        // Phase 0: Check cultivation readiness first
         if (!data.canBreakthrough()) {
             long maxProg = Math.max(1L, data.getMaxCultivation());
             int pct = (int) Math.min(100L, (data.getCultivationProgress() * 100L) / maxProg);
             say(companion, AiLocale.tr(zh,
-                    "修为还差一点（" + pct + "%），再打坐或服丹积累些修为就能突破了！",
+                    "修为还差一点（" + pct + "%），再坐蒲团打坐或服丹积累些修为就能突破了！",
                     "Not ready to break through yet (" + pct + "% progress)."), 150);
             companion.setTaskStatusText("");
             finish.run();
             return;
         }
-        String before = CultivationCompanionGuards.formatRealmSummary(data);
-        RequestBreakthroughPacket.handleServerForGameTest(aiPlayer, new RequestBreakthroughPacket());
-        String after = CultivationCompanionGuards.formatRealmSummary(data);
-        if (!before.equals(after)) {
-            say(companion, AiLocale.tr(zh, "突破成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Now at " + after + "!"), 180);
-            companion.triggerHappy(80);
-        } else if (data.isInTribulation()) {
-            say(companion, AiLocale.tr(zh, "天劫降临，我正在渡劫！", "Tribulation has begun!"), 180);
-        } else {
-            say(companion, AiLocale.tr(zh, "已发起突破尝试（当前" + after + "，如缺少突破丹或破境材料请先给我一些哦）", "Breakthrough attempted (currently " + after + "; may need breakthrough pills or materials)."), 160);
+
+        // If missing breakthrough pill credit (e.g., nascent/question-heart pill), try consuming from bag first
+        if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
+            tryConsumeBreakthroughPillFromBag(aiPlayer, data);
         }
+        if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
+            Component req = BreakthroughAdmission.requirementText((Player) aiPlayer, data);
+            String detail = req != null ? req.getString() : "缺少突破丹药或破境材料";
+            String msg = AiLocale.tr(zh,
+                    "暂时无法突破：" + detail + "（把对应丹药/材料放进我的背包即可！）",
+                    "Cannot break through yet: " + detail);
+            say(companion, msg, 170);
+            if (owner != null) {
+                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.YELLOW));
+            }
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        // Phase 1: Prefer sitting on an unoccupied CushionBlock for breakthrough / tribulation!
+        boolean onCushion = isSeatedOnValidCushion(aiPlayer, level);
+        if (!onCushion && !st.cushionSearchExhausted) {
+            if (st.targetPos == null || !isUnoccupiedCushion(level, st.targetPos, aiPlayer)) {
+                st.targetPos = findBestQiCushion(level, aiPlayer.blockPosition(), aiPlayer, 16, 6);
+                if (st.targetPos == null) {
+                    st.targetPos = tryPlaceCushionFromBag(aiPlayer, level, owner);
+                }
+                if (st.targetPos == null) {
+                    st.cushionSearchExhausted = true;
+                }
+            }
+            if (st.targetPos != null) {
+                double distSq = aiPlayer.getEyePosition().distanceToSqr(Vec3.atCenterOf(st.targetPos));
+                if (distSq > 9.0 && actionAge < 140) {
+                    companion.setTaskStatusText(AiLocale.tr(zh, "前往蒲团准备渡劫突破…", "Walking to cushion for breakthrough…"));
+                    Vec3 center = Vec3.atCenterOf(st.targetPos);
+                    if (actionAge % 10 == 0) {
+                        companion.moveToward(center.x, st.targetPos.getY(), center.z, 1.05);
+                    }
+                    return;
+                }
+                if (distSq <= 9.0) {
+                    mountCushion(aiPlayer, level, st.targetPos);
+                }
+                st.cushionSearchExhausted = true;
+            }
+        }
+
+        // Trigger the real Xiaoxiang breakthrough / tribulation while remaining seated on the cushion!
+        st.realmBeforeBreakthrough = CultivationCompanionGuards.formatRealmSummary(data);
+        st.breakthroughTriggered = true;
+        RequestBreakthroughPacket.handleServerForGameTest(aiPlayer, new RequestBreakthroughPacket());
         CapabilityEvents.syncToClient(aiPlayer);
+
+        if (data.isInTribulation()) {
+            int waves = data.getTribulationStrikesRemaining();
+            String msg = AiLocale.tr(zh,
+                    "天劫降临（共 " + waves + " 波）！我正稳坐蒲团全力渡劫，请帮我留意周围安全！",
+                    "Heavenly Tribulation started (" + waves + " waves)! Holding steady!");
+            say(companion, msg, 180);
+            if (owner != null) {
+                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.LIGHT_PURPLE));
+            }
+            CultivationCompanionGuards.tickTribulationCare(aiPlayer, data);
+            companion.setTaskStatusText(AiLocale.tr(zh, "渡劫中 · 剩余 " + waves + " 波天劫", "Tribulation · " + waves + " waves"));
+            return;
+        }
+        if (BreakthroughAnimationHandler.pending(data)) {
+            say(companion, AiLocale.tr(zh, "灵力涌动，正在凝聚破境！", "Qi surging—channeling breakthrough!"), 120);
+            companion.setTaskStatusText(AiLocale.tr(zh, "破境凝聚中…", "Ascending…"));
+            return;
+        }
+
+        String after = CultivationCompanionGuards.formatRealmSummary(data);
+        if (!st.realmBeforeBreakthrough.equals(after)) {
+            String msg = AiLocale.tr(zh, "突破成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Now at " + after + "!");
+            say(companion, msg, 180);
+            companion.triggerHappy(80);
+            if (owner != null) {
+                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.GOLD));
+            }
+        } else {
+            say(companion, AiLocale.tr(zh, "本次突破未能成功（当前" + after + "），再稳固修为或准备突破丹吧！", "Breakthrough did not advance yet (currently " + after + ")."), 160);
+        }
         companion.setTaskStatusText("");
         finish.run();
     }
@@ -1313,6 +1536,225 @@ public final class XiaoxiangActionHandler {
         return -1;
     }
 
+    // -------------------------------------------------------------------------
+    // Cushion, Ambient Qi & Breakthrough Helpers
+    // -------------------------------------------------------------------------
+    public static boolean isSeatedOnValidCushion(AiPlayerEntity aiPlayer, ServerLevel level) {
+        if (aiPlayer == null || level == null) {
+            return false;
+        }
+        if (aiPlayer.getVehicle() instanceof SeatEntity seat) {
+            return level.getBlockState(seat.cushionPosition()).getBlock() instanceof CushionBlock;
+        }
+        return false;
+    }
+
+    public static String describeQiLevel(double orbsPerSec) {
+        if (orbsPerSec >= 25.0) return "极浓";
+        if (orbsPerSec >= 12.0) return "浓郁";
+        if (orbsPerSec >= 5.0) return "充沛";
+        if (orbsPerSec >= 1.5) return "温和";
+        return "稀薄";
+    }
+
+    public static BlockPos findBestQiCushion(
+            ServerLevel level, BlockPos origin, AiPlayerEntity seeker, int radiusXZ, int radiusY) {
+        List<BlockPos> candidates = new ArrayList<>();
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-radiusXZ, -radiusY, -radiusXZ),
+                origin.offset(radiusXZ, radiusY, radiusXZ))) {
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
+            if (!(level.getBlockState(pos).getBlock() instanceof CushionBlock)) {
+                continue;
+            }
+            if (!isUnoccupiedCushion(level, pos, seeker)) {
+                continue;
+            }
+            candidates.add(pos.immutable());
+            if (candidates.size() >= 12) {
+                break;
+            }
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        BlockPos best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (BlockPos pos : candidates) {
+            double qi = NaturalQiSpawner.localReading(level, pos).orbsPerSecond();
+            double dist = Math.sqrt(pos.distSqr(origin));
+            double score = qi - dist * 0.15;
+            if (score > bestScore) {
+                bestScore = score;
+                best = pos;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isUnoccupiedCushion(ServerLevel level, BlockPos pos, AiPlayerEntity seeker) {
+        if (!level.isLoaded(pos) || !(level.getBlockState(pos).getBlock() instanceof CushionBlock)) {
+            return false;
+        }
+        List<SeatEntity> seats = level.getEntitiesOfClass(SeatEntity.class, new AABB(pos).inflate(0.5));
+        for (SeatEntity seat : seats) {
+            if (!seat.cushionPosition().equals(pos)) {
+                continue;
+            }
+            for (var passenger : seat.getPassengers()) {
+                if (passenger != seeker) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean mountCushion(AiPlayerEntity aiPlayer, ServerLevel level, BlockPos cushionPos) {
+        if (!isUnoccupiedCushion(level, cushionPos, aiPlayer)) {
+            return false;
+        }
+        if (aiPlayer.getVehicle() instanceof SeatEntity existingSeat) {
+            if (existingSeat.cushionPosition().equals(cushionPos)) {
+                return true;
+            }
+            aiPlayer.stopRiding();
+        }
+        SeatEntity seat = new SeatEntity(level, cushionPos);
+        if (!level.addFreshEntity(seat)) {
+            return false;
+        }
+        aiPlayer.stopMoving();
+        boolean mounted = aiPlayer.startRiding(seat, true);
+        if (!mounted) {
+            seat.discard();
+            return false;
+        }
+        CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+            if (!data.isMeditating()) {
+                data.setMeditating(true);
+                CapabilityEvents.syncToClient(aiPlayer);
+            }
+        });
+        aiPlayer.setAnimState(AiGirlAnimState.SITTING);
+        return true;
+    }
+
+    private static BlockPos tryPlaceCushionFromBag(AiPlayerEntity aiPlayer, ServerLevel level, ServerPlayer owner) {
+        Inventory inv = aiPlayer.getInventory();
+        int bagSlot = -1;
+        BlockItem cushionItem = null;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && s.getItem() instanceof BlockItem bi && bi.getBlock() instanceof CushionBlock) {
+                bagSlot = i;
+                cushionItem = bi;
+                break;
+            }
+        }
+        if (bagSlot < 0 || cushionItem == null) {
+            return null;
+        }
+        BlockPos anchor = owner != null && owner.level() == level ? owner.blockPosition() : aiPlayer.blockPosition();
+        BlockPos bestPos = null;
+        double bestQi = Double.NEGATIVE_INFINITY;
+        for (BlockPos pos : BlockPos.betweenClosed(anchor.offset(-4, -1, -4), anchor.offset(4, 1, 4))) {
+            if (!level.isLoaded(pos) || !level.getBlockState(pos).isAir()) {
+                continue;
+            }
+            if (!level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP)) {
+                continue;
+            }
+            if (!level.getBlockState(pos.above()).isAir()) {
+                continue;
+            }
+            if (pos.distSqr(anchor) < 2.0) {
+                continue;
+            }
+            double qi = NaturalQiSpawner.localReading(level, pos).orbsPerSecond();
+            if (qi > bestQi) {
+                bestQi = qi;
+                bestPos = pos.immutable();
+            }
+        }
+        if (bestPos != null && level.setBlock(bestPos, cushionItem.getBlock().defaultBlockState(), 3)) {
+            ItemStack s = inv.getItem(bagSlot);
+            s.shrink(1);
+            if (s.isEmpty()) {
+                inv.setItem(bagSlot, ItemStack.EMPTY);
+            }
+            return bestPos;
+        }
+        return null;
+    }
+
+    private static BlockPos findHighestQiSpotNearby(ServerLevel level, BlockPos origin, AiPlayerEntity aiPlayer) {
+        double currentQi = NaturalQiSpawner.localReading(level, origin).orbsPerSecond();
+        BlockPos best = null;
+        double bestQi = currentQi + 2.0;
+        int[][] offsets = {
+                {5, 0}, {-5, 0}, {0, 5}, {0, -5},
+                {5, 5}, {-5, 5}, {5, -5}, {-5, -5},
+                {9, 0}, {-9, 0}, {0, 9}, {0, -9}
+        };
+        for (int[] off : offsets) {
+            BlockPos base = origin.offset(off[0], 0, off[1]);
+            BlockPos stand = findStandableNearY(level, base);
+            if (stand == null) {
+                continue;
+            }
+            double qi = NaturalQiSpawner.localReading(level, stand).orbsPerSecond();
+            if (qi > bestQi) {
+                bestQi = qi;
+                best = stand;
+            }
+        }
+        return best;
+    }
+
+    private static BlockPos findStandableNearY(ServerLevel level, BlockPos base) {
+        for (int dy = 2; dy >= -2; dy--) {
+            BlockPos p = base.offset(0, dy, 0);
+            if (!level.isLoaded(p)) {
+                continue;
+            }
+            if (level.getBlockState(p).isAir()
+                    && level.getBlockState(p.above()).isAir()
+                    && level.getBlockState(p.below()).isFaceSturdy(level, p.below(), Direction.UP)) {
+                return p.immutable();
+            }
+        }
+        return null;
+    }
+
+    private static void tryConsumeBreakthroughPillFromBag(AiPlayerEntity aiPlayer, CultivationData data) {
+        Item req = BreakthroughAdmission.requirementItem(data);
+        if (req == null) {
+            return;
+        }
+        Inventory inv = aiPlayer.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && s.is(req)) {
+                ItemStack prev = aiPlayer.getMainHandItem().copy();
+                aiPlayer.setItemInHand(InteractionHand.MAIN_HAND, s.copy());
+                try {
+                    s.getItem().finishUsingItem(aiPlayer.getMainHandItem(), aiPlayer.level(), aiPlayer);
+                    inv.setItem(i, aiPlayer.getMainHandItem().copy());
+                } finally {
+                    aiPlayer.setItemInHand(InteractionHand.MAIN_HAND, prev);
+                }
+                CapabilityEvents.syncToClient(aiPlayer);
+                return;
+            }
+        }
+    }
+
     private static TaskState stateOf(CompanionAgent companion) {
         return STATES.computeIfAbsent(companion.asEntity().getUUID(), ignored -> new TaskState());
     }
@@ -1323,6 +1765,11 @@ public final class XiaoxiangActionHandler {
 
     private static final class TaskState {
         BlockPos targetPos;
+        BlockPos highQiSpot;
+        boolean cushionSearchExhausted;
+        boolean reachedQiSpot;
         boolean notifiedBreakthrough;
+        boolean breakthroughTriggered;
+        String realmBeforeBreakthrough;
     }
 }

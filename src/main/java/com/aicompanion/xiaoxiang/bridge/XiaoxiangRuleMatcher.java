@@ -46,12 +46,12 @@ public final class XiaoxiangRuleMatcher {
                     errorSummary);
         }
 
-        // 3. Meditation
+        // 3. Meditation / Cushion
         if (containsAny(input, List.of(
-                "打坐", "修炼", "入定", "吐纳", "调息", "闭关",
-                "meditate", "cultivate"))) {
+                "打坐", "修炼", "入定", "吐纳", "调息", "闭关", "坐蒲团", "去蒲团", "蒲团",
+                "meditate", "cultivate", "cushion"))) {
             return decision(
-                    AiLocale.tr(zh, "好，我这就盘膝打坐吸收天地灵气！", "Alright, sitting down to meditate and absorb qi!"),
+                    AiLocale.tr(zh, "好，我这就找灵气最浓的蒲团盘膝打坐吸收天地灵气！", "Alright, heading to the richest Qi cushion to meditate!"),
                     "xx:meditate",
                     errorSummary);
         }

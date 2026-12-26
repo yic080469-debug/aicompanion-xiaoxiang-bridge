@@ -13,13 +13,21 @@ import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.FoundationDao;
 import com.xiaoxiang.cultivation.cultivation.Identity;
+import com.xiaoxiang.cultivation.cultivation.ImmortalForce;
 import com.xiaoxiang.cultivation.cultivation.Physique;
 import com.xiaoxiang.cultivation.cultivation.SpiritRoot;
+import com.xiaoxiang.cultivation.cultivation.equipment.EquipmentProcCooldowns;
+import com.xiaoxiang.cultivation.cultivation.equipment.TreasureAbility;
+import com.xiaoxiang.cultivation.cultivation.equipment.TreasureAbilityService;
 import com.xiaoxiang.cultivation.cultivation.race.Race;
+import com.xiaoxiang.cultivation.entity.SeatEntity;
 import com.xiaoxiang.cultivation.event.CapabilityEvents;
 import com.xiaoxiang.cultivation.event.DifuDeathTransferQueue;
 import com.xiaoxiang.cultivation.event.IdentityDrawHandler;
 import com.xiaoxiang.cultivation.event.SoulStateHandler;
+import com.xiaoxiang.cultivation.event.TribulationHandler;
+import com.xiaoxiang.cultivation.event.UnbreakableShieldOrbitHandler;
+import com.xiaoxiang.cultivation.item.equipment.ActiveTreasureEquipment;
 import com.xiaoxiang.cultivation.registry.ModItems;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,6 +52,7 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -167,6 +176,18 @@ public final class CultivationCompanionGuards {
         aiPlayer.addEffect(new MobEffectInstance(MobEffects.DAMAGE_RESISTANCE, 120, 2, false, true));
         aiPlayer.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 120, 1, false, true));
         aiPlayer.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 240, 0, false, true));
+        boolean wasTribulation = TribulationHandler.isTribulationDamage(source);
+        if (wasTribulation) {
+            CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+                if (data.isInTribulation()) {
+                    data.clearTribulation();
+                    CapabilityEvents.syncToClient(aiPlayer);
+                }
+            });
+        }
+        if (aiPlayer.getVehicle() instanceof SeatEntity) {
+            aiPlayer.stopRiding();
+        }
         aiPlayer.setLastHurtByMob(null);
         aiPlayer.stopWork();
         aiPlayer.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
@@ -179,7 +200,7 @@ public final class CultivationCompanionGuards {
         }
         LAST_RESCUE_NOTIFY_TICK.put(compId, nowTick);
 
-        String killer = describeDamageCause(source);
+        String killer = wasTribulation ? "天劫雷劫" : describeDamageCause(source);
         String name = aiPlayer.getName().getString();
         boolean zh = aiPlayer.prefersChinese();
         aiPlayer.worldMemory().recordEvent(zh
@@ -200,9 +221,16 @@ public final class CultivationCompanionGuards {
             aiPlayer.invulnerableTime = 80;
             aiPlayer.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
 
-            String chatMsg = zh
-                    ? "[AI伙伴] 「" + name + "」遭遇致命重伤（" + killer + "），已触发护道替身灵光遁回你身边满血复原！（背包与修为完好无损）"
-                    : "[AI Companion] " + name + " suffered a lethal blow (" + killer + ") and returned safely to your side at full HP!";
+            String chatMsg;
+            if (wasTribulation) {
+                chatMsg = zh
+                        ? "[AI伙伴] 「" + name + "」未能扛住天劫，已触发护道替身灵光保住性命（渡劫中断）！建议给他装备更好护甲/护盾法宝/丹药或在护宗大阵、避雷石旁再渡劫。"
+                        : "[AI Companion] " + name + " could not withstand the tribulation; guardian light saved them (tribulation interrupted).";
+            } else {
+                chatMsg = zh
+                        ? "[AI伙伴] 「" + name + "」遭遇致命重伤（" + killer + "），已触发护道替身灵光遁回你身边满血复原！（背包与修为完好无损）"
+                        : "[AI Companion] " + name + " suffered a lethal blow (" + killer + ") and returned safely to your side at full HP!";
+            }
             owner.sendSystemMessage(Component.literal(chatMsg).withStyle(ChatFormatting.GOLD));
             if (AiCompanionMod.instance() != null) {
                 AiCompanionMod.manager().syncStatus(owner);
@@ -575,6 +603,18 @@ public final class CultivationCompanionGuards {
             }
         }
 
+        if (nowTick % 10 == 0) {
+            for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
+                if (sp instanceof AiPlayerEntity aiPlayer && aiPlayer.isAlive()) {
+                    CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+                        if (data.isInTribulation()) {
+                            tickTribulationCare(aiPlayer, data);
+                        }
+                    });
+                }
+            }
+        }
+
         if (nowTick % 40 != 0) {
             return;
         }
@@ -615,6 +655,64 @@ public final class CultivationCompanionGuards {
         if (nowTick % 120 == 0 && AiCompanionMod.instance() != null) {
             checkMissingEnabledCompanions(server, nowTick);
         }
+    }
+
+    /**
+     * Protects an AI cultivator during heavenly tribulation:
+     * - Automatically activates equipped Unbreakable Shield Bastion treasure if available
+     * - Automatically consumes food / recovery items when HP drops below 75%
+     */
+    public static void tickTribulationCare(AiPlayerEntity aiPlayer, CultivationData data) {
+        if (aiPlayer == null || data == null || !data.isInTribulation() || !aiPlayer.isAlive()) {
+            return;
+        }
+        // 1. Activate defensive bastion treasure shield (mirrors Xiaoxiang's MaidTribulationCare)
+        if (UnbreakableShieldOrbitHandler.remainingShields(aiPlayer) <= 0) {
+            ItemStack shield = findBastionTreasure(aiPlayer, data);
+            if (!shield.isEmpty()) {
+                TreasureAbility ability = TreasureAbility.UNBREAKABLE_SHIELD_BASTION;
+                if (EquipmentProcCooldowns.isReady(aiPlayer, shield, ability)
+                        && ImmortalForce.canUse(aiPlayer, shield)
+                        && TreasureAbilityService.canAffordActivation(aiPlayer, ability)
+                        && TreasureAbilityService.canBeginActivation(aiPlayer)) {
+                    TreasureAbilityService.ActivationResult res = TreasureAbilityService.activate(aiPlayer, ability, shield);
+                    if (res.success()) {
+                        CapabilityEvents.syncToClient(aiPlayer);
+                    }
+                }
+            }
+        }
+        // 2. Drink healing / recovery food or pills if wounded during lightning waves
+        if (aiPlayer.getHealth() < aiPlayer.getMaxHealth() * 0.75F) {
+            aiPlayer.eatIfNeeded();
+        }
+    }
+
+    private static ItemStack findBastionTreasure(AiPlayerEntity aiPlayer, CultivationData data) {
+        for (int slot = 0; slot < CultivationData.TREASURE_SLOT_COUNT; slot++) {
+            ItemStack s = data.getEquipmentSlot(slot);
+            if (isBastionTreasure(s)) {
+                return s;
+            }
+        }
+        ItemStack natal = data.getNatalTreasure();
+        if (isBastionTreasure(natal)) {
+            return natal;
+        }
+        for (EquipmentSlot hand : new EquipmentSlot[]{EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND}) {
+            ItemStack s = aiPlayer.getItemBySlot(hand);
+            if (isBastionTreasure(s)) {
+                return s;
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static boolean isBastionTreasure(ItemStack stack) {
+        return stack != null
+                && !stack.isEmpty()
+                && stack.getItem() instanceof ActiveTreasureEquipment treasure
+                && treasure.activeAbility() == TreasureAbility.UNBREAKABLE_SHIELD_BASTION;
     }
 
     private static void applyOutOfCombatQiRegen(AiPlayerEntity aiPlayer) {
@@ -782,6 +880,9 @@ public final class CultivationCompanionGuards {
 
         Vec3 pos = findSafeNearbyPosition(owner, actor, slotIndex);
         if (actor instanceof AiPlayerEntity ap) {
+            if (ap.getVehicle() instanceof SeatEntity) {
+                ap.stopRiding();
+            }
             cureSoulStateIfNeeded(ap);
         }
         companion.stopWork();

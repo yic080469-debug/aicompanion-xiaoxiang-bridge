@@ -51,7 +51,7 @@ public abstract class AiDialogScreenMixin extends Screen {
 
         xx$toolbarButton(
                 Component.literal("到我身边").withStyle(ChatFormatting.AQUA),
-                barY, 0, 4,
+                barY, 0, 5,
                 btn -> {
                     if (this.minecraft != null && this.minecraft.getConnection() != null) {
                         XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.teleportToMe("", this.targetEntityId));
@@ -59,8 +59,18 @@ public abstract class AiDialogScreenMixin extends Screen {
                 });
 
         xx$toolbarButton(
+                Component.literal("查看装备").withStyle(ChatFormatting.LIGHT_PURPLE),
+                barY, 1, 5,
+                btn -> {
+                    if (this.minecraft != null && this.minecraft.getConnection() != null) {
+                        XiaoxiangNetwork.sendToServer(
+                                C2SRosterActionPacket.quickOrder("", this.targetEntityId, "OPEN_EQUIPMENT"));
+                    }
+                });
+
+        xx$toolbarButton(
                 Component.literal("修仙面板").withStyle(ChatFormatting.GOLD),
-                barY, 1, 4,
+                barY, 2, 5,
                 btn -> {
                     if (this.minecraft != null) {
                         this.minecraft.setScreen(CompanionRosterScreen.openCultivation(this, this.targetEntityId));
@@ -69,7 +79,7 @@ public abstract class AiDialogScreenMixin extends Screen {
 
         xx$toolbarButton(
                 Component.literal("人员管理").withStyle(ChatFormatting.GREEN),
-                barY, 2, 4,
+                barY, 3, 5,
                 btn -> {
                     if (this.minecraft != null) {
                         this.minecraft.setScreen(new CompanionRosterScreen(this));
@@ -78,7 +88,7 @@ public abstract class AiDialogScreenMixin extends Screen {
 
         xx$toolbarButton(
                 Component.literal("打开背包"),
-                barY, 3, 4,
+                barY, 4, 5,
                 btn -> {
                     if (this.minecraft != null && this.minecraft.getConnection() != null) {
                         XiaoxiangNetwork.sendToServer(

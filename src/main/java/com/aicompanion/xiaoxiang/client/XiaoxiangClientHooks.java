@@ -1,17 +1,22 @@
 package com.aicompanion.xiaoxiang.client;
 
+import com.aicompanion.xiaoxiang.inventory.XiaoxiangMenus;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 
 /**
  * Client-only UI hooks:
+ * - Registers CompanionEquipmentScreen for XiaoxiangMenus.COMPANION_EQUIPMENT
  * - Adds a "伙伴人员管理" button on the Esc PauseScreen right below "伙伴设置"
  * - Receives S2CRosterSnapshotPacket to open or refresh CompanionRosterScreen
  */
@@ -19,8 +24,15 @@ public final class XiaoxiangClientHooks {
     private XiaoxiangClientHooks() {
     }
 
-    public static void registerClientEvents() {
+    public static void registerClientEvents(IEventBus modBus) {
+        modBus.addListener(XiaoxiangClientHooks::onClientSetup);
         MinecraftForge.EVENT_BUS.addListener(XiaoxiangClientHooks::onScreenInit);
+    }
+
+    private static void onClientSetup(FMLClientSetupEvent event) {
+        event.enqueueWork(() -> MenuScreens.register(
+                XiaoxiangMenus.COMPANION_EQUIPMENT.get(),
+                CompanionEquipmentScreen::new));
     }
 
     private static void onScreenInit(ScreenEvent.Init.Post event) {

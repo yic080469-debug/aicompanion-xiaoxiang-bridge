@@ -2,6 +2,7 @@ package com.aicompanion.xiaoxiang.bridge;
 
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
+import com.xiaoxiang.cultivation.block.CushionBlock;
 import com.xiaoxiang.cultivation.block.TalismanTableBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyCoreBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyFurnaceStructure;
@@ -11,11 +12,14 @@ import com.xiaoxiang.cultivation.block.refining.RefiningFurnaceStructure;
 import com.xiaoxiang.cultivation.block.spirit.SpiritVeinCoreBlockEntity;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
+import com.xiaoxiang.cultivation.cultivation.QiElement;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
+import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
 import com.xiaoxiang.cultivation.cultivation.technique.Technique;
+import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
 import java.util.ArrayList;
@@ -59,16 +63,34 @@ public final class XiaoxiangSensoryBridge {
                     : "[Dimension] " + dimId + " (non-overworld realm; vanilla trees may not exist—guard, follow, explore, or meditate instead of chasing logs)"));
         }
 
-        // 1. Companion cultivation state
+        // 1. Companion cultivation state + ambient Qi density & cushion status
+        NaturalQiSpawner.LocalQiReading qiReading = NaturalQiSpawner.localReading(serverLevel, actor.blockPosition());
+        double orbsPerSec = qiReading.orbsPerSecond();
+        String domElem = qiReading.dominantElement().displayName().getString();
         if (actor instanceof AiPlayerEntity aiPlayer) {
             CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
                 String summary = formatPlayerCultivation(data, zh);
-                lines.add(sanitize((zh ? "[修仙状态] 自身: " : "[Cultivation] Self: ") + summary));
+                double eff = PlayerQiConsumer.cultivationEfficiencyPerParticleAverage((Player) aiPlayer, data, QiElement.PURE);
+                boolean onCushion = XiaoxiangActionHandler.isSeatedOnValidCushion(aiPlayer, serverLevel);
+                String env = zh
+                        ? String.format(Locale.ROOT, "，环境灵气%.1f/秒(%s·主%s)，吸灵效率x%.1f%s%s",
+                                orbsPerSec,
+                                XiaoxiangActionHandler.describeQiLevel(orbsPerSec),
+                                domElem,
+                                eff,
+                                onCushion ? "，正坐蒲团" : "",
+                                data.isInTribulation() ? "，渡劫中(剩" + data.getTribulationStrikesRemaining() + "波)" : "")
+                        : String.format(Locale.ROOT, ", ambientQi=%.1f/s(%s), eff=x%.1f%s%s",
+                                orbsPerSec, domElem, eff,
+                                onCushion ? ", onCushion" : "",
+                                data.isInTribulation() ? ", inTribulation(" + data.getTribulationStrikesRemaining() + ")" : "");
+                lines.add(sanitize((zh ? "[修仙状态] 自身: " : "[Cultivation] Self: ") + summary + env));
             });
         } else {
             lines.add(sanitize(zh
-                    ? "[修仙状态] 离线灵侍形态，可协助炼丹、布阵、自动建炉、收集药材与护道"
-                    : "[Cultivation] Offline maid mode: can assist alchemy, formations, furnace build, and guarding"));
+                    ? String.format(Locale.ROOT, "[修仙状态] 离线灵侍形态，当前环境灵气%.1f/秒(%s)，可协助炼丹、布阵、自动建炉与护道",
+                            orbsPerSec, XiaoxiangActionHandler.describeQiLevel(orbsPerSec))
+                    : String.format(Locale.ROOT, "[Cultivation] Offline maid mode (ambientQi=%.1f/s)", orbsPerSec)));
         }
 
         // 2. Human teammate cultivation state
@@ -151,10 +173,22 @@ public final class XiaoxiangSensoryBridge {
 
     public static String scanNearbyFacilities(ServerLevel level, BlockPos origin, boolean zh) {
         List<String> found = new ArrayList<>();
+        int cushionCount = 0;
+        int nearestCushionDist = Integer.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(
                 origin.offset(-SCAN_RADIUS_XZ, -SCAN_RADIUS_Y, -SCAN_RADIUS_XZ),
                 origin.offset(SCAN_RADIUS_XZ, SCAN_RADIUS_Y, SCAN_RADIUS_XZ))) {
-            if (found.size() >= 6 || !level.isLoaded(pos)) {
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
+            if (level.getBlockState(pos).getBlock() instanceof CushionBlock) {
+                cushionCount++;
+                int d = (int) Math.round(Math.sqrt(pos.distSqr(origin)));
+                if (d < nearestCushionDist) {
+                    nearestCushionDist = d;
+                }
+            }
+            if (found.size() >= 6) {
                 continue;
             }
             BlockEntity be = level.getBlockEntity(pos);
@@ -197,6 +231,11 @@ public final class XiaoxiangSensoryBridge {
             } else if (be instanceof SpiritVeinCoreBlockEntity) {
                 found.add((zh ? "灵脉泉眼(" : "SpiritVein(") + dist + "m)");
             }
+        }
+        if (cushionCount > 0) {
+            found.add(zh
+                    ? "蒲团x" + cushionCount + "(最近" + nearestCushionDist + "m，坐上打坐效率大增)"
+                    : "Cushion x" + cushionCount + " (" + nearestCushionDist + "m)");
         }
         return String.join("; ", found);
     }

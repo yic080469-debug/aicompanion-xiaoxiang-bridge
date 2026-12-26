@@ -37,6 +37,13 @@ public record S2CRosterSnapshotPacket(
             long maxCultivation,
             boolean canBreakthrough,
             boolean meditating,
+            boolean onCushion,
+            boolean inTribulation,
+            int tribulationRemaining,
+            float ambientQiPerSec,
+            float qiEfficiencyMult,
+            String dominantQiElement,
+            String equipmentSummary,
             long currentQi,
             long maxQi,
             String spiritRoot,
@@ -69,14 +76,21 @@ public record S2CRosterSnapshotPacket(
             buf.writeVarLong(maxCultivation);
             buf.writeBoolean(canBreakthrough);
             buf.writeBoolean(meditating);
+            buf.writeBoolean(onCushion);
+            buf.writeBoolean(inTribulation);
+            buf.writeVarInt(tribulationRemaining);
+            buf.writeFloat(ambientQiPerSec);
+            buf.writeFloat(qiEfficiencyMult);
+            buf.writeUtf(safe(dominantQiElement), 32);
+            buf.writeUtf(safe(equipmentSummary), 128);
             buf.writeVarLong(currentQi);
             buf.writeVarLong(maxQi);
             buf.writeUtf(safe(spiritRoot), 64);
             buf.writeUtf(safe(alchemyRank), 64);
             buf.writeVarInt(techniqueCapacity);
             writeStringList(buf, equippedTechniques, 16, 128);
-            writeStringList(buf, learnedTechniques, 48, 128);
-            writeStringList(buf, learnedSpells, 48, 128);
+            writeStringList(buf, learnedTechniques, 64, 128);
+            writeStringList(buf, learnedSpells, 64, 128);
         }
 
         static RosterEntry decode(FriendlyByteBuf buf) {
@@ -103,14 +117,21 @@ public record S2CRosterSnapshotPacket(
                     buf.readVarLong(),
                     buf.readBoolean(),
                     buf.readBoolean(),
+                    buf.readBoolean(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readFloat(),
+                    buf.readFloat(),
+                    buf.readUtf(32),
+                    buf.readUtf(128),
                     buf.readVarLong(),
                     buf.readVarLong(),
                     buf.readUtf(64),
                     buf.readUtf(64),
                     buf.readVarInt(),
                     readStringList(buf, 16, 128),
-                    readStringList(buf, 48, 128),
-                    readStringList(buf, 48, 128));
+                    readStringList(buf, 64, 128),
+                    readStringList(buf, 64, 128));
         }
 
         private static void writeStringList(FriendlyByteBuf buf, List<String> list, int maxCount, int maxLen) {
