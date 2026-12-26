@@ -55,6 +55,9 @@ public final class XiaoxiangCombatBridge {
         long now = level.getGameTime();
         UUID id = aiPlayer.getUUID();
 
+        // 0. Drive bound Natal Sword sortie natively against combat target
+        XiaoxiangFlightAndSwordService.tickNatalSwordCombat(aiPlayer, level, enemy);
+
         CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
             // 1. Enable personal spirit shield if learned and taking damage
             if (aiPlayer.getHealth() < aiPlayer.getMaxHealth() * 0.8f

@@ -570,6 +570,7 @@ public final class CultivationCompanionGuards {
         OWNER_AUTO_REVIVE_COOLDOWN.remove(id);
         CompanionStudyService.clearFor(id);
         XiaoxiangActionHandler.clearBreakthroughCaches(id);
+        XiaoxiangFlightAndSwordService.clearState(id);
     }
 
     @SubscribeEvent
@@ -601,6 +602,16 @@ public final class CultivationCompanionGuards {
                 ServerPlayer owner = server.getPlayerList().getPlayer(ownerId);
                 if (isReadyHumanOwner(owner)) {
                     pullCrossDimensionCompanions(server, owner, nowTick, true);
+                }
+            }
+        }
+
+        if (nowTick % 2 == 0) {
+            for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
+                if (sp instanceof AiPlayerEntity aiPlayer && aiPlayer.isAlive()
+                        && aiPlayer.level() instanceof ServerLevel sl) {
+                    ServerPlayer owner = resolveReadyOwner(server, aiPlayer.ownerId());
+                    XiaoxiangFlightAndSwordService.tickPassiveFlightAndNatalSword(aiPlayer, owner, sl);
                 }
             }
         }
@@ -637,6 +648,12 @@ public final class CultivationCompanionGuards {
                 ensureOriginInitialized(aiPlayer);
                 CompanionStudyService.studyInventory(aiPlayer, null, false);
                 applyOutOfCombatQiRegen(aiPlayer);
+                if (nowTick % 200 == 0) {
+                    ServerPlayer sectOwner = resolveReadyOwner(server, aiPlayer.ownerId());
+                    if (sectOwner != null) {
+                        XiaoxiangFarmAndSectService.syncCompanionToOwnerSect(aiPlayer, sectOwner, false);
+                    }
+                }
                 if (nowTick % 120 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
                     CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
                         if (data.canBreakthrough()) {

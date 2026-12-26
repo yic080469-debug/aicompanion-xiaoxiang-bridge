@@ -122,6 +122,8 @@ public final class XiaoxiangActionHandler {
             return;
         }
         STATES.remove(companion.asEntity().getUUID());
+        XiaoxiangRefiningService.clearState(companion);
+        XiaoxiangFarmAndSectService.clearState(companion);
         if (companion instanceof AiPlayerEntity aiPlayer) {
             if (aiPlayer.getVehicle() instanceof SeatEntity) {
                 aiPlayer.stopRiding();
@@ -164,6 +166,28 @@ public final class XiaoxiangActionHandler {
             case "meditate" -> handleMeditate(companion, arg, actionAge, level, owner, finish);
             case "breakthrough", "tribulation" -> handleBreakthrough(companion, actionAge, level, owner, finish);
             case "refine", "alchemy" -> handleRefine(companion, arg, actionAge, level, owner, finish);
+            case "forge", "refining" -> XiaoxiangRefiningService.handleForge(companion, arg, actionAge, level, owner, finish);
+            case "trade", "buy", "shop" -> XiaoxiangTradeService.handleTrade(companion, arg, actionAge, level, owner, finish);
+            case "sell" -> XiaoxiangTradeService.handleSell(companion, arg, actionAge, level, owner, finish);
+            case "gift" -> XiaoxiangTradeService.handleGift(companion, arg, actionAge, level, owner, finish);
+            case "farm", "harvest", "plant", "herb" -> XiaoxiangFarmAndSectService.handleFarm(companion, arg, actionAge, level, owner, finish);
+            case "sect" -> XiaoxiangFarmAndSectService.handleSect(companion, arg, level, owner, finish);
+            case "fly", "swordflight", "flight" -> XiaoxiangFlightAndSwordService.handleFly(companion, arg, level, owner, finish);
+            case "sword", "natalsword" -> XiaoxiangFlightAndSwordService.handleNatalSword(companion, arg, level, owner, finish);
+            case "craft" -> {
+                if (!XiaoxiangSmartCraftService.trySmartCraft(companion, level, owner, arg, 1, false, finish)) {
+                    say(companion, AiLocale.tr(companion.prefersChinese(), "配方表里没找到「" + arg + "」的合成配方～", "No crafting recipe found for " + arg), 140);
+                    companion.setTaskStatusText("");
+                    finish.run();
+                }
+            }
+            case "gather", "autocraft" -> {
+                if (!XiaoxiangSmartCraftService.trySmartCraft(companion, level, owner, arg, 1, true, finish)) {
+                    say(companion, AiLocale.tr(companion.prefersChinese(), "配方表里没找到「" + arg + "」的合成配方～", "No crafting recipe found for " + arg), 140);
+                    companion.setTaskStatusText("");
+                    finish.run();
+                }
+            }
             case "talisman" -> handleTalisman(companion, arg, actionAge, level, owner, finish);
             case "formation" -> handleFormation(companion, arg, actionAge, level, owner, finish);
             case "pill" -> handlePill(companion, arg, level, owner, finish);
@@ -733,10 +757,27 @@ public final class XiaoxiangActionHandler {
         if (recipe == null) {
             recipe = chooseAlchemyRecipe(level, companion, nearbyStorages, arg);
             if (recipe == null) {
+                String missingDetail = "";
+                if (!arg.isEmpty()) {
+                    String lowArg = arg.toLowerCase(Locale.ROOT);
+                    XiaoxiangStorageHelper.InventoryPool pool = XiaoxiangStorageHelper.openPool(companion, level, st.targetPos, 8);
+                    for (AlchemyRecipe candidate : AlchemyRecipes.all(level)) {
+                        if (candidate.displayName().getString().toLowerCase(Locale.ROOT).contains(lowArg)
+                                || candidate.id().toLowerCase(Locale.ROOT).contains(lowArg)) {
+                            String miss = XiaoxiangSmartCraftService.describeMissingAlchemyIngredients(candidate, pool);
+                            if (!miss.isEmpty()) {
+                                missingDetail = "炼制「" + candidate.displayName().getString() + "」缺材料：" + miss + "（已查背包、储物袋和周围 8 格箱子）";
+                            }
+                            break;
+                        }
+                    }
+                }
                 finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
-                        arg.isEmpty()
-                                ? "背包、丹炉和周围 8 格箱子里已凑不齐可炼丹方的药材，随时补药材或灵石再喊我！"
-                                : "背包和周围箱子里缺少炼制「" + arg + "」所需药材！",
+                        !missingDetail.isEmpty()
+                                ? missingDetail
+                                : (arg.isEmpty()
+                                        ? "背包、丹炉和周围 8 格箱子里已凑不齐可炼丹方的药材，随时补药材或灵石再喊我！"
+                                        : "找不到或缺少炼制「" + arg + "」所需药材！"),
                         finish);
                 return;
             }
@@ -2048,7 +2089,7 @@ public final class XiaoxiangActionHandler {
         return ItemStack.EMPTY;
     }
 
-    private static int tryAutoCompleteFurnace(CompanionAgent companion, ServerLevel level, BlockPos corePos, boolean alchemy) {
+    static int tryAutoCompleteFurnace(CompanionAgent companion, ServerLevel level, BlockPos corePos, boolean alchemy) {
         Container inv = companion.storageInventory();
         int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
         int placed = 0;

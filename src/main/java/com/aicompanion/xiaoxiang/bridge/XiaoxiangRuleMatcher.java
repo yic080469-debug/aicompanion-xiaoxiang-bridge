@@ -108,6 +108,101 @@ public final class XiaoxiangRuleMatcher {
             return decision(reply, target, errorSummary);
         }
 
+        // 7B. Refining Furnace (continuous forging)
+        if (containsAny(input, List.of("取器", "收法宝", "取炼器", "collect refining"))) {
+            return decision(
+                    AiLocale.tr(zh, "我去炼器炉把成品法宝取出来！", "Collecting finished items from the refining furnace!"),
+                    "xx:forge:collect",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("炼器", "锻造", "炼法宝", "炼制法宝", "开炼器炉", "refine artifact", "forge weapon"))) {
+            String query = extractAfter(input, List.of("炼制法宝", "炼法宝", "炼器", "锻造", "forge ", "refine artifact "));
+            String target = query.isEmpty() ? "xx:forge" : "xx:forge:" + query;
+            return decision(
+                    AiLocale.tr(zh, "好，我去炼器炉自动补料并守炉炼器！", "Heading to the refining furnace!"),
+                    target,
+                    errorSummary);
+        }
+
+        // 7C. Cultivator & Stall Trading / Selling / Gifting
+        if (containsAny(input, List.of("卖杂物", "卖东西", "卖给修士", "出售杂物", "换灵石", "sell loot", "sell sundry"))) {
+            String query = extractAfter(input, List.of("卖掉", "卖给修士", "出售", "sell "));
+            if (query.equals("杂物") || query.equals("东西")) {
+                query = "";
+            }
+            return decision(
+                    AiLocale.tr(zh, "我去附近找修士把背包杂物换成灵石！", "Heading to sell sundry items to a nearby cultivator!"),
+                    query.isEmpty() ? "xx:sell" : "xx:sell:" + query,
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("送礼", "赠礼", "刷好感", "gift cultivator"))) {
+            String query = extractAfter(input, List.of("送礼", "赠礼", "送", "gift "));
+            return decision(
+                    AiLocale.tr(zh, "我去找附近修士送上心仪礼物提升好感度！", "Going to gift a nearby cultivator!"),
+                    query.isEmpty() ? "xx:gift" : "xx:gift:" + query,
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("去买", "买点", "买一颗", "买个", "买些", "采购", "跟修士买", "找修士买", "修士交易", "逛摊位", "看摊位", "trade with", "buy "))) {
+            String query = extractAfter(input, List.of("跟修士买", "找修士买", "去买", "买一颗", "买个", "买点", "买些", "采购", "buy "));
+            if (query.equals("东西") || query.equals("交易")) {
+                query = "";
+            }
+            return decision(
+                    query.isEmpty()
+                            ? AiLocale.tr(zh, "我去探查一下附近修士和交易摊位卖什么好东西！", "Scanning nearby cultivators and stalls!")
+                            : AiLocale.tr(zh, "好，我去找附近修士或摊位采购「" + query + "」！", "Going to buy " + query + "!"),
+                    query.isEmpty() ? "xx:trade" : "xx:trade:" + query,
+                    errorSummary);
+        }
+
+        // 7D. Spirit Plant Farming
+        if (containsAny(input, List.of("收灵草", "采灵草", "收灵植", "打理灵田", "种灵草", "灵田", "harvest herbs", "farm spirit"))) {
+            String target = input.contains("种灵草") ? "xx:farm:plant" : "xx:farm";
+            return decision(
+                    AiLocale.tr(zh, "好，我去打理附近灵田，采收成熟灵草并补种！", "Tending the nearby spirit herb garden!"),
+                    target,
+                    errorSummary);
+        }
+
+        // 7E. Sect Sync
+        if (containsAny(input, List.of("加入宗门", "入宗", "同步宗门", "宗门状态", "join sect"))) {
+            return decision(
+                    AiLocale.tr(zh, "我来检查并同步加入你所在的宗门！", "Syncing into your sect now!"),
+                    "xx:sect",
+                    errorSummary);
+        }
+
+        // 7F. Realm-Gated Sword Flight & Natal Sword
+        if (containsAny(input, List.of("收剑", "落地", "降落", "别飞", "停止御剑", "stop flying", "land"))) {
+            return decision(
+                    AiLocale.tr(zh, "好，我这就收剑降落！", "Landing from sword flight now!"),
+                    "xx:fly:stop",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("御剑", "御剑飞行", "飞起来", "起飞", "sword flight", "fly with me"))) {
+            return decision(
+                    AiLocale.tr(zh, "让我检查境界与佩剑，准备御剑升空！", "Checking realm and sword to launch sword flight!"),
+                    "xx:fly",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("本命剑", "本命飞剑", "温养飞剑", "绑定飞剑", "natal sword"))) {
+            return decision(
+                    AiLocale.tr(zh, "我来检查《本命剑诀》和本命飞剑的温养绑定状态！", "Checking Natal Sword art and bonding!"),
+                    "xx:sword",
+                    errorSummary);
+        }
+
+        // 7G. Smart Gather & Craft
+        if (containsAny(input, List.of("收集材料做", "凑材料做", "自动收集合成", "gather and craft"))) {
+            String query = extractAfter(input, List.of("收集材料做", "凑材料做", "自动收集合成", "gather and craft "));
+            if (!query.isEmpty()) {
+                return decision(
+                        AiLocale.tr(zh, "好，我来核算「" + query + "」的配方，缺材料就自己去买或采！", "Planning and gathering for " + query + "!"),
+                        "xx:gather:" + query,
+                        errorSummary);
+            }
+        }
+
         // 8. Talisman drawing
         if (containsAny(input, List.of("画符", "绘符", "制符", "符箓", "draw talisman", "craft talisman", "make talisman"))) {
             String preset = detectTalismanPreset(input);

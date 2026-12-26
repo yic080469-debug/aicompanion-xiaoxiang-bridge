@@ -7,6 +7,8 @@ import com.aicompanion.util.AiLocale;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatBridge;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangSmartCraftService;
+import java.util.Locale;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -158,6 +160,27 @@ public abstract class AiActionExecutorMixin {
             this.resetMiningProgress();
             this.companion.stopMoving();
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "craftItem", at = @At("HEAD"), cancellable = true)
+    private void xx$smartModdedCraft(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
+        if (this.action == null || this.action.target() == null) {
+            return;
+        }
+        String norm = this.action.target().strip().toLowerCase(Locale.ROOT);
+        if (norm.isEmpty() || norm.equals("upgrade_tools") || norm.equals("upgrade") || norm.equals("tools")
+                || norm.contains("升级工具") || norm.contains("合工具") || norm.contains("做工具")
+                || norm.contains("升级装备") || norm.equals("工具")) {
+            return;
+        }
+        try {
+            if (XiaoxiangSmartCraftService.trySmartCraft(
+                    this.companion, level, owner, this.action.target(), this.action.count(), false, this::finish)) {
+                ci.cancel();
+            }
+        } catch (Throwable ignored) {
+            // Fall back to base craftItem on any error
         }
     }
 

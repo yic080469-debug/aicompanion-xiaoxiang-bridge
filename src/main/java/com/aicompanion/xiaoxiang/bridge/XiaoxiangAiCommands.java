@@ -126,17 +126,44 @@ public final class XiaoxiangAiCommands {
                                     ServerPlayer player = ctx.getSource().getPlayerOrException();
                                     String raw = StringArgumentType.getString(ctx, "action").strip();
                                     String target = raw.startsWith("xx:") ? raw : "xx:" + raw;
-                                    List<CompanionAgent> companions = findOwnedCompanions(player);
-                                    if (companions.isEmpty()) {
-                                        player.sendSystemMessage(Component.literal("[AI修仙桥接] 未找到已召唤的AI伙伴。").withStyle(ChatFormatting.RED));
-                                        return 0;
-                                    }
-                                    for (CompanionAgent c : companions) {
-                                        c.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, target));
-                                    }
-                                    player.sendSystemMessage(Component.literal("[AI修仙桥接] 已向 " + companions.size() + " 位伙伴下达指令：" + target).withStyle(ChatFormatting.GREEN));
-                                    return 1;
+                                    return dispatchXxAction(player, target);
                                 })))
+                        .then(Commands.literal("craft")
+                                .then(Commands.argument("item", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:craft:" + StringArgumentType.getString(ctx, "item").strip()))))
+                        .then(Commands.literal("gather")
+                                .then(Commands.argument("item", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:gather:" + StringArgumentType.getString(ctx, "item").strip()))))
+                        .then(Commands.literal("trade")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:trade"))
+                                .then(Commands.argument("item", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:trade:" + StringArgumentType.getString(ctx, "item").strip()))))
+                        .then(Commands.literal("sell")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sell"))
+                                .then(Commands.argument("item", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:sell:" + StringArgumentType.getString(ctx, "item").strip()))))
+                        .then(Commands.literal("forge")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:forge"))
+                                .then(Commands.argument("item", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:forge:" + StringArgumentType.getString(ctx, "item").strip()))))
+                        .then(Commands.literal("farm")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:farm"))
+                                .then(Commands.argument("herb", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:farm:" + StringArgumentType.getString(ctx, "herb").strip()))))
+                        .then(Commands.literal("sect")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect")))
+                        .then(Commands.literal("fly")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:fly")))
+                        .then(Commands.literal("land")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:fly:stop")))
+                        .then(Commands.literal("sword")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sword")))
                         .then(Commands.literal("purgebarriers")
                                 .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), 64))
                                 .then(Commands.argument("radius", IntegerArgumentType.integer(4, 256))
@@ -205,6 +232,20 @@ public final class XiaoxiangAiCommands {
                                                         ctx.getSource().getPlayerOrException(),
                                                         StringArgumentType.getString(ctx, "target"))))))
         );
+    }
+
+    private static int dispatchXxAction(ServerPlayer player, String target) {
+        List<CompanionAgent> companions = findOwnedCompanions(player);
+        if (companions.isEmpty()) {
+            player.sendSystemMessage(Component.literal("[AI修仙桥接] 未找到已召唤的AI伙伴。").withStyle(ChatFormatting.RED));
+            return 0;
+        }
+        for (CompanionAgent c : companions) {
+            c.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, target));
+        }
+        player.sendSystemMessage(Component.literal("[AI修仙桥接] 已向 " + companions.size() + " 位伙伴下达指令：" + target)
+                .withStyle(ChatFormatting.GREEN));
+        return 1;
     }
 
     private static int recallAll(ServerPlayer player) {

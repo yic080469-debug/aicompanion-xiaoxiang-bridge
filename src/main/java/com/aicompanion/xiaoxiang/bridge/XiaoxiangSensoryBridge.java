@@ -18,8 +18,10 @@ import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
 import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
+import com.xiaoxiang.cultivation.cultivation.sword.NatalSwordRules;
 import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
+import com.xiaoxiang.cultivation.event.SwordFlightHandler;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
 import java.util.ArrayList;
@@ -105,10 +107,20 @@ public final class XiaoxiangSensoryBridge {
             }
         }
 
-        // 3. Nearby cultivation facilities
+        // 3. Nearby cultivation facilities + spirit garden
         String facilities = scanNearbyFacilities(serverLevel, actor.blockPosition(), zh);
+        String garden = XiaoxiangFarmAndSectService.summarizeNearbySpiritGarden(serverLevel, actor.blockPosition(), zh);
+        if (!garden.isEmpty()) {
+            facilities = facilities.isEmpty() ? garden : (facilities + "; " + garden);
+        }
         if (!facilities.isEmpty()) {
             lines.add(sanitize((zh ? "[周围修仙设施] " : "[Nearby Facilities] ") + facilities));
+        }
+
+        // 3B. Nearby trading cultivators & stalls
+        String traders = XiaoxiangTradeService.summarizeNearbyTraders(serverLevel, actor.blockPosition(), zh);
+        if (!traders.isEmpty()) {
+            lines.add(sanitize((zh ? "[附近可交易修士/摊位] " : "[Nearby Traders/Stalls] ") + traders));
         }
 
         // 4. Cultivation bag summary + matching alchemy recipe hints
@@ -132,6 +144,12 @@ public final class XiaoxiangSensoryBridge {
         int pct = (int) Math.min(100L, (prog * 100L) / maxProg);
         String rootName = Component.translatable(data.getSpiritRoot().translationKey()).getString();
         String alchemyRank = data.getAlchemyRank().displayName().getString();
+        String refiningRank = data.getRefiningRank().displayName().getString();
+        String sectTag = (data.getSectName() != null && !data.getSectName().isBlank()) ? data.getSectName() : (zh ? "散修" : "none");
+        String flightTag = SwordFlightHandler.isActive(data)
+                ? (zh ? "御剑中" : "swordFlying")
+                : (Spell.canUseAtRealm(Spell.SWORD_FLIGHT, data.getRealm()) ? (zh ? "可御剑" : "canSwordFly") : (zh ? "未筑基不可御剑" : "noSwordFlightYet"));
+        String natalTag = NatalSwordRules.slotHasBoundSword(data) ? (zh ? "，本命剑已成" : ", natalSwordBound") : "";
 
         List<String> techs = new ArrayList<>();
         for (String id : data.getEquippedTechniqueIds()) {
@@ -160,8 +178,10 @@ public final class XiaoxiangSensoryBridge {
                     + (data.canBreakthrough() ? "可突破" : "") + ")"
                     + "，灵气" + data.getCurrentQi() + "之" + data.getMaxQi()
                     + "，灵根" + rootName
+                    + "，宗门[" + sectTag + "]"
                     + "，功法[" + techStr + "]"
-                    + "，丹师" + alchemyRank
+                    + "，丹师" + alchemyRank + "/炼器" + refiningRank
+                    + "，" + flightTag + natalTag
                     + (data.isMeditating() ? "，打坐中" : "")
                     + "，法术[" + spellStr + "]";
         }
@@ -170,8 +190,10 @@ public final class XiaoxiangSensoryBridge {
                 + (data.canBreakthrough() ? " BREAKTHROUGH READY" : "") + ")"
                 + ", qi " + data.getCurrentQi() + " of " + data.getMaxQi()
                 + ", root " + rootName
+                + ", sect [" + sectTag + "]"
                 + ", techniques [" + techStr + "]"
-                + ", alchemy " + alchemyRank
+                + ", alchemy " + alchemyRank + "/refining " + refiningRank
+                + ", " + flightTag + natalTag
                 + (data.isMeditating() ? ", meditating" : "")
                 + ", spells [" + spellStr + "]";
     }
