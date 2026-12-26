@@ -146,6 +146,12 @@ public final class CompanionRosterService {
         }
 
         CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        if (specific == null && slotId != null && !slotId.isBlank()) {
+            // Companion may have just respawned or not been summoned yet; try spawning via manager first
+            AiCompanionMod.manager().spawnOrSummon(player);
+            allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
+            specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        }
         if (specific != null) {
             String name = specific.asEntity().getName().getString();
             boolean ok = CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
@@ -159,7 +165,9 @@ public final class CompanionRosterService {
         }
 
         if (slotId != null && !slotId.isBlank()) {
-            String msg = "该槽位伙伴尚未召唤或已休眠，请先点击「启用」后再传送。";
+            String msg = "api-1".equals(slotId)
+                    ? "主伙伴正在重生或尚未就绪，请等待 2 秒后点「刷新列表」再点「到身边」。"
+                    : "该槽位伙伴尚未召唤或已休眠，请先点「启用」或等 2 秒重生后再传送。";
             player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
             sendRosterSnapshot(player, false, msg);
             return;

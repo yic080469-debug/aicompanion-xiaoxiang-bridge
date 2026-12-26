@@ -31,17 +31,27 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.ProjectileImpactEvent;
+import net.minecraftforge.event.entity.living.LivingAttackEvent;
+import net.minecraftforge.event.entity.living.LivingDamageEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -67,6 +77,128 @@ public final class CultivationCompanionGuards {
     }
 
     private CultivationCompanionGuards() {
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onAttackEntity(AttackEntityEvent event) {
+        if (isFriendlyPair(event.getEntity(), event.getTarget())) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onLivingAttack(LivingAttackEvent event) {
+        if (isFriendlyDamage(event.getSource(), event.getEntity())) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onLivingHurt(LivingHurtEvent event) {
+        if (isFriendlyDamage(event.getSource(), event.getEntity())) {
+            event.setAmount(0.0f);
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onLivingDamage(LivingDamageEvent event) {
+        if (isFriendlyDamage(event.getSource(), event.getEntity())) {
+            event.setAmount(0.0f);
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onProjectileImpact(ProjectileImpactEvent event) {
+        HitResult hitResult = event.getRayTraceResult();
+        if (!(hitResult instanceof EntityHitResult hit)) {
+            return;
+        }
+        Projectile projectile = event.getProjectile();
+        if (projectile == null) {
+            return;
+        }
+        Entity shooter = projectile.getOwner();
+        if (isFriendlyPair(shooter, hit.getEntity())) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onExplosionDetonate(ExplosionEvent.Detonate event) {
+        if (event.getExplosion() == null) {
+            return;
+        }
+        Entity source = event.getExplosion().getIndirectSourceEntity();
+        if (source == null) {
+            source = event.getExplosion().getDirectSourceEntity();
+        }
+        if (source == null) {
+            return;
+        }
+        final Entity attacker = source;
+        event.getAffectedEntities().removeIf(victim -> isFriendlyPair(attacker, victim));
+    }
+
+    /**
+     * Bidirectional friendly-fire immunity:
+     * - Human owner cannot damage their AI companions (melee, spells, projectiles, explosions)
+     * - AI companions cannot damage their human owner
+     * - Multiple AI companions owned by the same player cannot damage each other
+     */
+    public static boolean isFriendlyDamage(DamageSource source, Entity victim) {
+        if (source == null || victim == null) {
+            return false;
+        }
+        Entity attacker = source.getEntity();
+        if (attacker == null) {
+            attacker = source.getDirectEntity();
+        }
+        return isFriendlyPair(attacker, victim);
+    }
+
+    public static boolean isFriendlyPair(Entity a, Entity b) {
+        if (a == null || b == null || a == b) {
+            return false;
+        }
+        Entity resolvedA = unwrapProjectileOwner(a);
+        Entity resolvedB = unwrapProjectileOwner(b);
+        if (resolvedA == null || resolvedB == null || resolvedA == resolvedB) {
+            return false;
+        }
+        boolean involvesCompanion = (resolvedA instanceof CompanionAgent) || (resolvedB instanceof CompanionAgent);
+        if (!involvesCompanion) {
+            return false;
+        }
+        UUID teamA = resolveTeamOwnerId(resolvedA);
+        UUID teamB = resolveTeamOwnerId(resolvedB);
+        return teamA != null && teamA.equals(teamB);
+    }
+
+    private static Entity unwrapProjectileOwner(Entity entity) {
+        Entity cur = entity;
+        for (int depth = 0; depth < 4 && cur instanceof Projectile proj; depth++) {
+            Entity owner = proj.getOwner();
+            if (owner == null) {
+                break;
+            }
+            cur = owner;
+        }
+        return cur;
+    }
+
+    private static UUID resolveTeamOwnerId(Entity entity) {
+        if (entity instanceof AiPlayerEntity ap) {
+            return ap.ownerId();
+        }
+        if (entity instanceof AiCompanionEntity maid) {
+            return maid.ownerId();
+        }
+        if (entity instanceof Player player) {
+            return player.getUUID();
+        }
+        return null;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
