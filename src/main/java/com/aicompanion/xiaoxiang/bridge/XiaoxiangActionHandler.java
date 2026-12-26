@@ -55,11 +55,15 @@ import com.xiaoxiang.cultivation.network.RequestBreakthroughPacket;
 import com.xiaoxiang.cultivation.registry.ModItems;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -82,10 +86,18 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BeaconBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
+import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.registries.ForgeRegistries;
 
 /**
@@ -584,7 +596,7 @@ public final class XiaoxiangActionHandler {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Alchemy Furnace
+    // 3. Alchemy Furnace (Continuous Tend + Nearby Chest Supply)
     // -------------------------------------------------------------------------
     private static void handleRefine(
             CompanionAgent companion,
@@ -594,6 +606,9 @@ public final class XiaoxiangActionHandler {
             ServerPlayer owner,
             Runnable finish) {
         boolean zh = companion.prefersChinese();
+        boolean collectOnly = "collect".equalsIgnoreCase(arg);
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
         TaskState st = stateOf(companion);
         if (st.targetPos == null) {
             st.targetPos = findNearestBlockEntity(level, companion, AlchemyCoreBlockEntity.class);
@@ -610,8 +625,22 @@ public final class XiaoxiangActionHandler {
             finish.run();
             return;
         }
-        if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往炼丹炉…" : "Walking to Alchemy Furnace…", finish)) {
-            return;
+        if (!st.reachedAlchemyFurnace) {
+            if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往炼丹炉…" : "Walking to Alchemy Furnace…", finish)) {
+                return;
+            }
+            st.reachedAlchemyFurnace = true;
+        } else {
+            Vec3 center = Vec3.atCenterOf(st.targetPos);
+            double distSq = companion.asEntity().getEyePosition().distanceToSqr(center);
+            companion.lookAtPos(center.x, center.y, center.z);
+            if (distSq > 25.0) {
+                if (actionAge % 15 == 0) {
+                    companion.moveToward(center.x, st.targetPos.getY(), center.z, 1.05);
+                }
+                return;
+            }
+            companion.stopMoving();
         }
 
         // Complete furnace structure first if incomplete
@@ -627,55 +656,106 @@ public final class XiaoxiangActionHandler {
             }
         }
 
-        // Always collect finished output pills first
-        int collected = collectAlchemyOutputs(companion, core);
-        if ("collect".equalsIgnoreCase(arg)) {
-            say(companion, AiLocale.tr(zh,
-                    collected > 0 ? "已从丹炉取出 " + collected + " 颗成品丹药！" : "丹炉出丹格里暂时没有成品丹药。",
-                    collected > 0 ? "Collected " + collected + " pills from the furnace!" : "No finished pills in the furnace."), 140);
-            companion.setTaskStatusText("");
-            finish.run();
-            return;
-        }
+        List<NearbyStorage> nearbyStorages = findNearbyStorages(level, st.targetPos, 8);
 
+        // If furnace is actively crafting: stay beside it and tend the fire until pills finish!
         if (core.isCrafting()) {
             int total = Math.max(1, core.getCraftingTotalTicks());
             int pct = Math.min(100, (core.getCraftingTicks() * 100) / total);
+            if (collectOnly) {
+                AlchemyCollectResult col = collectAlchemyOutputs(companion, core, nearbyStorages);
+                say(companion, AiLocale.tr(zh,
+                        "丹炉正在炼制中（进度 " + pct + "%）" + (col.totalCount > 0 ? "，先取出了 " + col.totalCount + " 颗成丹！" : "，成丹后再来取！"),
+                        "Furnace is crafting (" + pct + "%)."), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+            st.waitingForAlchemyFinish = true;
+            if (actionAge - st.alchemyLastStatusTick >= 20 || st.alchemyLastStatusTick == 0) {
+                st.alchemyLastStatusTick = actionAge;
+                String label = st.alchemyActiveRecipeName != null && !st.alchemyActiveRecipeName.isEmpty()
+                        ? st.alchemyActiveRecipeName : (zh ? "丹药" : "pills");
+                String batchTag = st.alchemyBatchesStarted > 0 ? "（第" + st.alchemyBatchesStarted + "炉）" : "";
+                companion.setTaskStatusText(AiLocale.tr(zh,
+                        "守炉炼丹：" + label + " " + pct + "%" + batchTag,
+                        "Tending alchemy: " + label + " " + pct + "%"));
+                if (actionAge % 80 == 0) {
+                    companion.swingAgentHand(InteractionHand.MAIN_HAND);
+                }
+            }
+            return;
+        }
+
+        // Furnace is idle: collect any finished output pills first!
+        AlchemyCollectResult col = collectAlchemyOutputs(companion, core, nearbyStorages);
+        if (col.totalCount > 0) {
+            st.alchemyTotalCollected += col.totalCount;
+            if (st.waitingForAlchemyFinish) {
+                String rankNote = "";
+                if (companion instanceof AiPlayerEntity ap) {
+                    rankNote = CultivationCapability.get((Player) ap)
+                            .map(d -> " | 丹师:" + d.getAlchemyRank().displayName().getString())
+                            .orElse("");
+                }
+                String chestNote = col.depositedToChest > 0
+                        ? "（背包较满，其中 " + col.depositedToChest + " 颗已自动存入附近箱子）" : "";
+                String batchPrefix = st.alchemyBatchesStarted > 0 ? "第 " + st.alchemyBatchesStarted + " 炉" : "";
+                String doneMsg = AiLocale.tr(zh,
+                        batchPrefix + "成丹出炉！收得 " + col.summary + chestNote + rankNote,
+                        "Finished refining! Collected " + col.summary);
+                say(companion, doneMsg, 140);
+                companion.triggerHappy(55);
+                if (notifyOwner != null) {
+                    notifyOwner.sendSystemMessage(Component.literal(
+                            "[AI炼丹] 「" + companion.asEntity().getName().getString() + "」" + doneMsg)
+                            .withStyle(ChatFormatting.GOLD));
+                }
+            }
+        }
+        st.waitingForAlchemyFinish = false;
+
+        if (collectOnly) {
             say(companion, AiLocale.tr(zh,
-                    "丹炉正在炼制中（进度 " + pct + "%）" + (collected > 0 ? "，顺手收了 " + collected + " 颗丹药！" : "，稍等成丹！"),
-                    "Furnace is crafting (" + pct + "%)."), 140);
+                    col.totalCount > 0 ? "已从丹炉取出 " + col.summary + "！" : "丹炉出丹格里暂时没有成品丹药。",
+                    col.totalCount > 0 ? "Collected " + col.summary + " from the furnace!" : "No finished pills in the furnace."), 140);
             companion.setTaskStatusText("");
             finish.run();
             return;
         }
 
-        // Supply spirit stones if furnace Qi is low
-        long addedQi = supplySpiritStonesToAlchemy(companion, core, 500L);
+        // Supply spirit stones from companion bag + nearby chests if furnace Qi is low
+        long addedQi = supplySpiritStonesToAlchemy(companion, core, nearbyStorages, 600L);
 
         SimpleContainer io = core.getIoContainer();
         AlchemyRecipe recipe = findMatchingInputRecipe(level, io);
+        boolean usedNearbyChest = false;
         if (recipe == null) {
-            recipe = chooseAlchemyRecipeFromBag(level, companion, arg);
+            recipe = chooseAlchemyRecipe(level, companion, nearbyStorages, arg);
             if (recipe == null) {
-                say(companion, AiLocale.tr(zh,
-                        (collected > 0 ? "先取出了 " + collected + " 颗丹药。" : "")
-                                + (arg.isEmpty() ? "我背包和丹炉里的药材暂时凑不齐任何丹方，可以丢些灵草给我！" : "找不到或药材不足以炼制「" + arg + "」，请给我对应药材！"),
-                        "Missing ingredients in bag/furnace for alchemy."), 160);
-                companion.setTaskStatusText("");
-                finish.run();
+                finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
+                        arg.isEmpty()
+                                ? "背包、丹炉和周围 8 格箱子里已凑不齐可炼丹方的药材，随时补药材或灵石再喊我！"
+                                : "背包和周围箱子里缺少炼制「" + arg + "」所需药材！",
+                        finish);
                 return;
             }
-            if (!loadIngredientsIntoFurnace(companion, io, recipe)) {
-                say(companion, AiLocale.tr(zh, "药材放进丹炉失败（输入槽位可能已有其他材料）。", "Could not load ingredients into furnace input slots."), 140);
-                companion.setTaskStatusText("");
-                finish.run();
+            int availBatches = Math.min(6, countAvailableBatches(companion, nearbyStorages, recipe));
+            int loadBatches = Math.max(1, availBatches);
+            int loadedFromChest = loadIngredientsIntoFurnace(companion, nearbyStorages, io, recipe, loadBatches);
+            if (loadedFromChest < 0) {
+                finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
+                        "药材装入丹炉失败（输入槽位可能已有其他不匹配的材料，请先清理输入格）。",
+                        finish);
                 return;
             }
+            usedNearbyChest = loadedFromChest > 0;
         }
 
-        // Top up Qi specifically for the chosen recipe
-        if (core.getCurrentQi() < recipe.qiCostPerPill()) {
-            addedQi += supplySpiritStonesToAlchemy(companion, core, recipe.qiCostPerPill() * 2L);
+        // Top up Qi specifically for the chosen recipe (up to 6 pills per batch)
+        long desiredQi = Math.max(recipe.qiCostPerPill() * 6L, recipe.qiCostPerPill() * 2L);
+        if (core.getCurrentQi() < desiredQi) {
+            addedQi += supplySpiritStonesToAlchemy(companion, core, nearbyStorages, desiredQi);
         }
 
         Player actorPlayer = companion instanceof AiPlayerEntity ap ? ap : owner;
@@ -683,17 +763,16 @@ public final class XiaoxiangActionHandler {
         long effectiveQi = qiMult <= 0.0 ? core.getCurrentQi() : (long) Math.floor((double) core.getCurrentQi() / qiMult);
         int pillCount = recipe.countPossiblePills(io, effectiveQi, 6);
         if (pillCount <= 0) {
-            say(companion, AiLocale.tr(zh,
-                    "丹炉灵气不足（当前 " + core.getCurrentQi() + "，单颗需 " + recipe.qiCostPerPill() + "），给我点灵石就能开炉！",
-                    "Furnace Qi is too low (" + core.getCurrentQi() + ", need " + recipe.qiCostPerPill() + ")."), 160);
-            companion.setTaskStatusText("");
-            finish.run();
+            finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
+                    "丹炉灵气不足（当前 " + core.getCurrentQi() + "，单颗需 " + recipe.qiCostPerPill()
+                            + "），背包和附近箱子已无可用灵石，请补充灵石！",
+                    finish);
             return;
         }
         if (!AlchemyOutputCapacity.canFitAnyOutcome(io, 6, 6, recipe, pillCount)) {
-            say(companion, AiLocale.tr(zh, "丹炉输出槽已满，请先清空出丹格！", "Furnace output slots are full!"), 140);
-            companion.setTaskStatusText("");
-            finish.run();
+            finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
+                    "丹炉出丹格已满且背包/附近箱子放不下更多丹药，请先整理空间！",
+                    finish);
             return;
         }
 
@@ -705,15 +784,62 @@ public final class XiaoxiangActionHandler {
         long qiCost = ExecuteAlchemyPacket.calculateQiCost(recipe.qiCostPerPill(), pillCount, qiMult);
 
         if (core.tryBeginCrafting(recipe, pillCount, batch, qiCost, actorPlayer.getUUID(), 0.0)) {
+            st.alchemyBatchesStarted++;
+            st.waitingForAlchemyFinish = true;
+            st.alchemyActiveRecipeName = recipe.displayName().getString();
+            st.alchemyLastStatusTick = 0;
             companion.swingAgentHand(InteractionHand.MAIN_HAND);
             companion.triggerHappy(60);
             level.sendParticles(ParticleTypes.FLAME, st.targetPos.getX() + 0.5, st.targetPos.getY() + 1.0, st.targetPos.getZ() + 0.5, 16, 0.4, 0.3, 0.4, 0.03);
-            say(companion, AiLocale.tr(zh,
-                    "已开炉炼制「" + recipe.displayName().getString() + "」×" + pillCount
-                            + (addedQi > 0 ? "（已补灵气 " + addedQi + "）" : "") + "！",
-                    "Started refining " + recipe.displayName().getString() + " x" + pillCount + "!"), 160);
+            String extra = (usedNearbyChest ? "·自动从箱子补药" : "")
+                    + (addedQi > 0 ? "·补灵气" + addedQi : "");
+            String startMsg = AiLocale.tr(zh,
+                    "第 " + st.alchemyBatchesStarted + " 炉开炼「" + st.alchemyActiveRecipeName + "」×" + pillCount
+                            + (extra.isEmpty() ? "" : "（" + extra.substring(1) + "）") + "，我会守炉并自动连炼！",
+                    "Started batch #" + st.alchemyBatchesStarted + " of " + st.alchemyActiveRecipeName + " x" + pillCount + " (tending furnace)!");
+            say(companion, startMsg, 150);
+            if (notifyOwner != null && st.alchemyBatchesStarted == 1) {
+                notifyOwner.sendSystemMessage(Component.literal(
+                        "[AI炼丹] 「" + companion.asEntity().getName().getString() + "」" + startMsg)
+                        .withStyle(ChatFormatting.AQUA));
+            }
+            companion.setTaskStatusText(AiLocale.tr(zh,
+                    "守炉连炼：" + st.alchemyActiveRecipeName + " ×" + pillCount + "（第" + st.alchemyBatchesStarted + "炉）",
+                    "Tending alchemy: " + st.alchemyActiveRecipeName + " x" + pillCount));
+            // Keep task running so companion tends the furnace, collects pills, and starts the next batch!
+            return;
+        }
+        finishContinuousAlchemy(companion, notifyOwner, st, zh, col.totalCount, nearbyStorages.size(),
+                "开炉未能启动，请检查丹炉灵气与药材。", finish);
+    }
+
+    private static void finishContinuousAlchemy(
+            CompanionAgent companion,
+            ServerPlayer notifyOwner,
+            TaskState st,
+            boolean zh,
+            int justCollected,
+            int chestCount,
+            String stopReasonZh,
+            Runnable finish) {
+        String msg;
+        if (st.alchemyBatchesStarted > 0) {
+            msg = AiLocale.tr(zh,
+                    "守炉连炼收工！共炼成 " + st.alchemyBatchesStarted + " 炉、收获 " + st.alchemyTotalCollected
+                            + " 颗丹药（" + stopReasonZh + "）",
+                    "Finished continuous alchemy (" + st.alchemyBatchesStarted + " batches, " + st.alchemyTotalCollected + " pills).");
         } else {
-            say(companion, AiLocale.tr(zh, "开炉未能启动，请检查丹炉灵气与药材。", "Failed to start refining."), 140);
+            msg = AiLocale.tr(zh,
+                    (justCollected > 0 ? "先收了 " + justCollected + " 颗成丹。" : "")
+                            + stopReasonZh
+                            + (chestCount > 0 ? "（已检查周围 " + chestCount + " 个箱子）" : ""),
+                    "Cannot start alchemy: missing ingredients or Qi.");
+        }
+        say(companion, msg, 160);
+        if (notifyOwner != null) {
+            notifyOwner.sendSystemMessage(Component.literal(
+                    "[AI炼丹] 「" + companion.asEntity().getName().getString() + "」" + msg)
+                    .withStyle(st.alchemyBatchesStarted > 0 ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
         }
         companion.setTaskStatusText("");
         finish.run();
@@ -1232,27 +1358,64 @@ public final class XiaoxiangActionHandler {
         return best;
     }
 
-    private static int collectAlchemyOutputs(CompanionAgent companion, AlchemyCoreBlockEntity core) {
+    private record AlchemyCollectResult(int totalCount, int depositedToChest, String summary) {}
+
+    private static AlchemyCollectResult collectAlchemyOutputs(
+            CompanionAgent companion, AlchemyCoreBlockEntity core, List<NearbyStorage> nearbyStorages) {
         SimpleContainer io = core.getIoContainer();
         int count = 0;
+        int toChest = 0;
+        Map<String, Integer> countsByName = new LinkedHashMap<>();
         for (int slot = 6; slot < 12; slot++) {
             ItemStack out = io.getItem(slot);
             if (out.isEmpty()) {
                 continue;
             }
             int taken = out.getCount();
+            String name = out.getHoverName().getString();
             ItemStack copy = out.copy();
             io.setItem(slot, ItemStack.EMPTY);
-            companion.addOrDropItem(copy);
+
+            // If companion bag has < 2 free slots, store overflow finished pills cleanly in nearby chests
+            int freeSlots = countFreeMainSlots(companion);
+            if (freeSlots < 2 && !nearbyStorages.isEmpty()) {
+                ItemStack leftover = insertIntoNearbyStorages(nearbyStorages, copy);
+                int stored = taken - leftover.getCount();
+                toChest += stored;
+                if (!leftover.isEmpty()) {
+                    companion.addOrDropItem(leftover);
+                }
+            } else {
+                companion.addOrDropItem(copy);
+            }
+            countsByName.merge(name, taken, Integer::sum);
             count += taken;
         }
         if (count > 0) {
             io.setChanged();
         }
-        return count;
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : countsByName.entrySet()) {
+            parts.add(e.getKey() + "×" + e.getValue());
+        }
+        String summary = parts.isEmpty() ? (count + " 颗丹药") : String.join("、", parts);
+        return new AlchemyCollectResult(count, toChest, summary);
     }
 
-    private static long supplySpiritStonesToAlchemy(CompanionAgent companion, AlchemyCoreBlockEntity core, long targetQi) {
+    private static int countFreeMainSlots(CompanionAgent companion) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        int free = 0;
+        for (int i = 0; i < size; i++) {
+            if (inv.getItem(i).isEmpty()) {
+                free++;
+            }
+        }
+        return free;
+    }
+
+    private static long supplySpiritStonesToAlchemy(
+            CompanionAgent companion, AlchemyCoreBlockEntity core, List<NearbyStorage> nearbyStorages, long targetQi) {
         Container inv = companion.storageInventory();
         int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
         long added = 0L;
@@ -1272,6 +1435,13 @@ public final class XiaoxiangActionHandler {
             if (stack.isEmpty()) {
                 inv.setItem(i, ItemStack.EMPTY);
             }
+        }
+        // Pull spirit stones from nearby chests if still below targetQi
+        for (NearbyStorage storage : nearbyStorages) {
+            if (core.getCurrentQi() >= targetQi || core.getCurrentQi() >= core.getMaxQi()) {
+                break;
+            }
+            added += storage.supplySpiritStones(core, targetQi);
         }
         return added;
     }
@@ -1309,10 +1479,9 @@ public final class XiaoxiangActionHandler {
         return null;
     }
 
-    private static AlchemyRecipe chooseAlchemyRecipeFromBag(ServerLevel level, CompanionAgent companion, String query) {
+    private static AlchemyRecipe chooseAlchemyRecipe(
+            ServerLevel level, CompanionAgent companion, List<NearbyStorage> nearbyStorages, String query) {
         String norm = query == null ? "" : query.toLowerCase(Locale.ROOT).strip();
-        Container inv = companion.storageInventory();
-        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
         for (AlchemyRecipe r : AlchemyRecipes.all(level)) {
             if (!norm.isEmpty()) {
                 String name = r.displayName().getString().toLowerCase(Locale.ROOT);
@@ -1320,42 +1489,85 @@ public final class XiaoxiangActionHandler {
                     continue;
                 }
             }
-            if (hasAllIngredientsInContainer(inv, size, r)) {
+            if (countAvailableBatches(companion, nearbyStorages, r) >= 1) {
                 return r;
             }
         }
         return null;
     }
 
-    private static boolean hasAllIngredientsInContainer(Container inv, int size, AlchemyRecipe recipe) {
+    private static int countAvailableBatches(
+            CompanionAgent companion, List<NearbyStorage> nearbyStorages, AlchemyRecipe recipe) {
         if (recipe.ingredientList().isEmpty()) {
-            return false;
+            return 0;
         }
-        int[] used = new int[size];
-        for (AlchemyRecipe.IngredientEntry entry : recipe.ingredientList()) {
-            int need = entry.count();
-            for (int i = 0; i < size && need > 0; i++) {
-                ItemStack s = inv.getItem(i);
-                int avail = s.getCount() - used[i];
-                if (avail <= 0 || !entry.test(s)) {
-                    continue;
-                }
-                int take = Math.min(avail, need);
-                used[i] += take;
-                need -= take;
-            }
-            if (need > 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean loadIngredientsIntoFurnace(CompanionAgent companion, SimpleContainer io, AlchemyRecipe recipe) {
         Container inv = companion.storageInventory();
         int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        int maxBatches = 6;
+        // Track exact slot usage per batch step so overlapping ingredient predicates never double-count
+        int[] bagUsed = new int[size];
+        int[][] chestUsed = new int[nearbyStorages.size()][];
+        for (int c = 0; c < nearbyStorages.size(); c++) {
+            chestUsed[c] = new int[nearbyStorages.get(c).slotCount()];
+        }
+        int batches = 0;
+        for (int b = 0; b < maxBatches; b++) {
+            boolean ok = true;
+            for (AlchemyRecipe.IngredientEntry entry : recipe.ingredientList()) {
+                int need = entry.count();
+                for (int i = 0; i < size && need > 0; i++) {
+                    ItemStack s = inv.getItem(i);
+                    int avail = s.getCount() - bagUsed[i];
+                    if (avail <= 0 || !entry.test(s)) {
+                        continue;
+                    }
+                    int take = Math.min(avail, need);
+                    bagUsed[i] += take;
+                    need -= take;
+                }
+                for (int c = 0; c < nearbyStorages.size() && need > 0; c++) {
+                    NearbyStorage storage = nearbyStorages.get(c);
+                    int slots = storage.slotCount();
+                    for (int sIdx = 0; sIdx < slots && need > 0; sIdx++) {
+                        ItemStack s = storage.peekSlot(sIdx);
+                        int avail = s.getCount() - chestUsed[c][sIdx];
+                        if (avail <= 0 || !entry.test(s)) {
+                            continue;
+                        }
+                        int take = Math.min(avail, need);
+                        chestUsed[c][sIdx] += take;
+                        need -= take;
+                    }
+                }
+                if (need > 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                break;
+            }
+            batches++;
+        }
+        return batches;
+    }
+
+    /**
+     * Loads ingredients for {@code batchCount} pills from companion bag first, then nearby chests.
+     * Returns number of items pulled from nearby chests, or -1 if loading failed.
+     */
+    private static int loadIngredientsIntoFurnace(
+            CompanionAgent companion,
+            List<NearbyStorage> nearbyStorages,
+            SimpleContainer io,
+            AlchemyRecipe recipe,
+            int batchCount) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        int pulledFromChest = 0;
         for (AlchemyRecipe.IngredientEntry entry : recipe.ingredientList()) {
-            int need = entry.count();
+            int need = entry.count() * Math.max(1, batchCount);
+            // 1. Pull from companion bag first
             for (int i = 0; i < size && need > 0; i++) {
                 ItemStack s = inv.getItem(i);
                 if (s.isEmpty() || !entry.test(s)) {
@@ -1365,19 +1577,298 @@ public final class XiaoxiangActionHandler {
                 ItemStack moving = s.split(take);
                 if (!insertIntoInputSlots(io, moving)) {
                     companion.addOrDropItem(moving);
-                    return false;
+                    return -1;
                 }
                 if (s.isEmpty()) {
                     inv.setItem(i, ItemStack.EMPTY);
                 }
                 need -= take;
             }
+            // 2. Top up remaining ingredients from nearby chests/barrels
+            for (NearbyStorage storage : nearbyStorages) {
+                if (need <= 0) {
+                    break;
+                }
+                List<ItemStack> extracted = storage.extractMatching(entry::test, need);
+                for (ItemStack moving : extracted) {
+                    int movedCount = moving.getCount();
+                    if (!insertIntoInputSlots(io, moving)) {
+                        companion.addOrDropItem(moving);
+                        return -1;
+                    }
+                    need -= movedCount;
+                    pulledFromChest += movedCount;
+                }
+            }
             if (need > 0) {
-                return false;
+                return -1;
             }
         }
         io.setChanged();
-        return true;
+        return pulledFromChest;
+    }
+
+    private static List<NearbyStorage> findNearbyStorages(ServerLevel level, BlockPos origin, int radius) {
+        List<NearbyStorage> result = new ArrayList<>();
+        Set<BlockPos> seenPositions = new HashSet<>();
+        Set<Object> seenBacking = new HashSet<>();
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-radius, -3, -radius),
+                origin.offset(radius, 3, radius))) {
+            BlockPos imm = pos.immutable();
+            if (imm.equals(origin) || !seenPositions.add(imm) || !level.isLoaded(imm)) {
+                continue;
+            }
+            BlockEntity be = level.getBlockEntity(imm);
+            if (be == null
+                    || be instanceof AlchemyCoreBlockEntity
+                    || be instanceof RefiningCoreBlockEntity
+                    || be instanceof FormationCorePlateBlockEntity
+                    || be instanceof TalismanTableBlockEntity
+                    || be instanceof AbstractFurnaceBlockEntity
+                    || be instanceof BrewingStandBlockEntity
+                    || be instanceof HopperBlockEntity
+                    || be instanceof BeaconBlockEntity) {
+                continue;
+            }
+            BlockState state = level.getBlockState(imm);
+            Block block = state.getBlock();
+            if (block instanceof ChestBlock chestBlock) {
+                if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                    seenPositions.add(imm.relative(ChestBlock.getConnectedDirection(state)).immutable());
+                }
+                Container combined = ChestBlock.getContainer(chestBlock, state, level, imm, true);
+                if (combined != null && combined.getContainerSize() >= 9) {
+                    result.add(new ContainerNearbyStorage(combined, imm));
+                    continue;
+                }
+            }
+            if (be instanceof Container c && c.getContainerSize() >= 9 && seenBacking.add(c)) {
+                result.add(new ContainerNearbyStorage(c, imm));
+                continue;
+            }
+            IItemHandler handler = be.getCapability(ForgeCapabilities.ITEM_HANDLER, null).resolve().orElse(null);
+            if (handler != null && handler.getSlots() >= 9 && seenBacking.add(handler)) {
+                result.add(new ItemHandlerNearbyStorage(handler, be));
+            }
+        }
+        return result;
+    }
+
+    private static ItemStack insertIntoNearbyStorages(List<NearbyStorage> storages, ItemStack stack) {
+        ItemStack rem = stack.copy();
+        for (NearbyStorage s : storages) {
+            if (rem.isEmpty()) {
+                break;
+            }
+            rem = s.insertItem(rem);
+        }
+        return rem;
+    }
+
+    private interface NearbyStorage {
+        int slotCount();
+
+        ItemStack peekSlot(int slot);
+
+        List<ItemStack> extractMatching(Predicate<ItemStack> matcher, int maxCount);
+
+        long supplySpiritStones(AlchemyCoreBlockEntity core, long targetQi);
+
+        ItemStack insertItem(ItemStack stack);
+    }
+
+    private static final class ContainerNearbyStorage implements NearbyStorage {
+        private final Container container;
+        private final BlockPos pos;
+
+        private ContainerNearbyStorage(Container container, BlockPos pos) {
+            this.container = container;
+            this.pos = pos;
+        }
+
+        @Override
+        public int slotCount() {
+            return container.getContainerSize();
+        }
+
+        @Override
+        public ItemStack peekSlot(int slot) {
+            return container.getItem(slot);
+        }
+
+        @Override
+        public List<ItemStack> extractMatching(Predicate<ItemStack> matcher, int maxCount) {
+            List<ItemStack> out = new ArrayList<>();
+            int need = maxCount;
+            boolean changed = false;
+            for (int i = 0; i < container.getContainerSize() && need > 0; i++) {
+                ItemStack s = container.getItem(i);
+                if (s.isEmpty() || !matcher.test(s)) {
+                    continue;
+                }
+                int take = Math.min(s.getCount(), need);
+                ItemStack split = s.split(take);
+                if (s.isEmpty()) {
+                    container.setItem(i, ItemStack.EMPTY);
+                }
+                out.add(split);
+                need -= take;
+                changed = true;
+            }
+            if (changed) {
+                container.setChanged();
+            }
+            return out;
+        }
+
+        @Override
+        public long supplySpiritStones(AlchemyCoreBlockEntity core, long targetQi) {
+            long added = 0L;
+            boolean changed = false;
+            for (int i = 0; i < container.getContainerSize() && core.getCurrentQi() < targetQi; i++) {
+                ItemStack stack = container.getItem(i);
+                if (stack.isEmpty() || !(stack.getItem() instanceof SpiritStoneItem stone)) {
+                    continue;
+                }
+                while (!stack.isEmpty() && core.getCurrentQi() < targetQi && core.getCurrentQi() < core.getMaxQi()) {
+                    long gained = core.addQi(stone.qiAmount());
+                    if (gained <= 0L) {
+                        break;
+                    }
+                    stack.shrink(1);
+                    added += gained;
+                    changed = true;
+                }
+                if (stack.isEmpty()) {
+                    container.setItem(i, ItemStack.EMPTY);
+                }
+            }
+            if (changed) {
+                container.setChanged();
+            }
+            return added;
+        }
+
+        @Override
+        public ItemStack insertItem(ItemStack stack) {
+            ItemStack rem = stack.copy();
+            boolean changed = false;
+            for (int i = 0; i < container.getContainerSize() && !rem.isEmpty(); i++) {
+                ItemStack cur = container.getItem(i);
+                if (!cur.isEmpty() && ItemStack.isSameItemSameTags(cur, rem) && cur.getCount() < cur.getMaxStackSize()) {
+                    int add = Math.min(rem.getCount(), cur.getMaxStackSize() - cur.getCount());
+                    cur.grow(add);
+                    rem.shrink(add);
+                    changed = true;
+                }
+            }
+            for (int i = 0; i < container.getContainerSize() && !rem.isEmpty(); i++) {
+                if (container.getItem(i).isEmpty()) {
+                    container.setItem(i, rem.copy());
+                    rem.setCount(0);
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) {
+                container.setChanged();
+            }
+            return rem;
+        }
+    }
+
+    private static final class ItemHandlerNearbyStorage implements NearbyStorage {
+        private final IItemHandler handler;
+        private final BlockEntity ownerBe;
+
+        private ItemHandlerNearbyStorage(IItemHandler handler, BlockEntity ownerBe) {
+            this.handler = handler;
+            this.ownerBe = ownerBe;
+        }
+
+        @Override
+        public int slotCount() {
+            return handler.getSlots();
+        }
+
+        @Override
+        public ItemStack peekSlot(int slot) {
+            return handler.getStackInSlot(slot);
+        }
+
+        @Override
+        public List<ItemStack> extractMatching(Predicate<ItemStack> matcher, int maxCount) {
+            List<ItemStack> out = new ArrayList<>();
+            int need = maxCount;
+            boolean changed = false;
+            for (int i = 0; i < handler.getSlots() && need > 0; i++) {
+                ItemStack s = handler.getStackInSlot(i);
+                if (s.isEmpty() || !matcher.test(s)) {
+                    continue;
+                }
+                ItemStack extracted = handler.extractItem(i, Math.min(s.getCount(), need), false);
+                if (!extracted.isEmpty()) {
+                    out.add(extracted);
+                    need -= extracted.getCount();
+                    changed = true;
+                }
+            }
+            if (changed && ownerBe != null) {
+                ownerBe.setChanged();
+            }
+            return out;
+        }
+
+        @Override
+        public long supplySpiritStones(AlchemyCoreBlockEntity core, long targetQi) {
+            long added = 0L;
+            boolean changed = false;
+            for (int i = 0; i < handler.getSlots() && core.getCurrentQi() < targetQi; i++) {
+                ItemStack stack = handler.getStackInSlot(i);
+                if (stack.isEmpty() || !(stack.getItem() instanceof SpiritStoneItem stone)) {
+                    continue;
+                }
+                while (core.getCurrentQi() < targetQi && core.getCurrentQi() < core.getMaxQi()) {
+                    ItemStack cur = handler.getStackInSlot(i);
+                    if (cur.isEmpty() || !(cur.getItem() instanceof SpiritStoneItem curStone)) {
+                        break;
+                    }
+                    ItemStack one = handler.extractItem(i, 1, false);
+                    if (one.isEmpty()) {
+                        break;
+                    }
+                    long gained = core.addQi(curStone.qiAmount());
+                    if (gained <= 0L) {
+                        handler.insertItem(i, one, false);
+                        break;
+                    }
+                    added += gained;
+                    changed = true;
+                }
+            }
+            if (changed && ownerBe != null) {
+                ownerBe.setChanged();
+            }
+            return added;
+        }
+
+        @Override
+        public ItemStack insertItem(ItemStack stack) {
+            ItemStack rem = stack.copy();
+            boolean changed = false;
+            for (int i = 0; i < handler.getSlots() && !rem.isEmpty(); i++) {
+                ItemStack next = handler.insertItem(i, rem, false);
+                if (next.getCount() != rem.getCount()) {
+                    changed = true;
+                }
+                rem = next;
+            }
+            if (changed && ownerBe != null) {
+                ownerBe.setChanged();
+            }
+            return rem;
+        }
     }
 
     private static boolean insertIntoInputSlots(SimpleContainer io, ItemStack moving) {
@@ -2063,6 +2554,12 @@ public final class XiaoxiangActionHandler {
         BlockPos highQiSpot;
         boolean cushionSearchExhausted;
         boolean reachedQiSpot;
+        boolean reachedAlchemyFurnace;
+        boolean waitingForAlchemyFinish;
+        int alchemyBatchesStarted;
+        int alchemyTotalCollected;
+        int alchemyLastStatusTick;
+        String alchemyActiveRecipeName;
         boolean notifiedBreakthrough;
         boolean breakthroughTriggered;
         String realmBeforeBreakthrough;

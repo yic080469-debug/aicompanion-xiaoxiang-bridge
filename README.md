@@ -12,7 +12,7 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
   - `xx:breakthrough` — Prefers sitting on an unoccupied cushion, auto-consumes matching breakthrough pills (`聚气丹`/`筑基丹`/`结丹丹` etc.) from inventory when hidden-root locked or below safe odds, reports missing requirements & live success/pity odds directly to owner chat, and stays anchored with automatic bastion-shield activation & healing care throughout heavenly tribulation waves.
   - **Autonomous Breakthroughs (`CultivationCompanionGuards`, `XiaoxiangActionHandler`)**: When a companion's cultivation reaches 100%, minor realm breakthroughs trigger automatically (and resume cushion meditation afterward); major realm tribulations trigger automatically once odds are safe (≥ 60%), or proactively remind the owner with exact required pills and live probability.
   - `xx:study` — Automatically equips starter technique (`BASIC_MIND`) and studies `TechniqueBookItem`, `SpellBookItem`, `CustomSpellBookItem`, `RefiningBlueprintItem`, and `RuneInsightItem` from the companion's backpack.
-  - `xx:refine` / `xx:refine:<pill>` / `xx:refine:collect` — Collect pills, supply spirit stones, load ingredients, and start alchemy refining.
+  - `xx:refine` / `xx:refine:<pill>` / `xx:refine:collect` — Continuous tending & auto-batch alchemy: auto-completes furnace structures, collects finished pills (overflowing into nearby chests if the bag is full), pulls spirit stones and herbs from both companion inventory and nearby chests/barrels within 8 blocks, crafts up to 6 pills per batch, reports yield & alchemy rank progress, and automatically starts the next batch until materials run out.
   - `xx:talisman` / `xx:talisman:<type>` — Replenish paper/cinnabar and craft talismans at a Talisman Table.
   - `xx:formation:<inspect|on|off|supply|bind|setup>` — Manage formation plates and flags while always assigning the human teammate as owner.
   - `xx:pill` / `xx:pill:<name>` — Consume healing, qi, or cultivation pills / spirit stones.
@@ -37,9 +37,10 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
   - Intercepts lethal blows with a cultivation guardian-talisman rescue (full HP, brief invulnerability/resistance, safe recall beside owner, preserving inventory & cultivation; cleanly interrupts active tribulations if overwhelmed).
 - **Bidirectional Friendly-Fire Immunity**: Owner, AI companions, and sibling AI companions cannot accidentally damage each other via melee, spells, projectiles, or explosions.
 - **Cross-Dimension Follow & Difu/Soul-State Guards (`SoulStateGuardMixin`, `DifuTransferGuardMixin`)**: Prevents difu/soul-state recall loops and automatically pulls owned AI companions across cultivation dimensions.
-- **Persistent Block Protection & Chat Prohibitions (`ProtectedBlockStore`, `AiActionExecutorMixin`, `TerrainNavigationHelperMixin`)**:
-  - Persists forbidden blocks per world in `<world>/aicompanion/xiaoxiang_protected_blocks.json` (defaults to protecting amethyst blocks plus built-in protection for cushions, formations, furnaces, talisman tables, chests, beds, and doors).
-  - Recognizes natural Chinese/English chat prohibitions (`别挖紫水晶`, `别拆地板`, `可以挖紫水晶了`, `don't mine amethyst`) in both public chat and the `F6` dialog, immediately interrupts active mining across all owned companions, injects the redline into every LLM sensory turn so it never scrolls out of the 12-line chat window, and hard-blocks execution across `mine`, `findMiningTarget`, `matchesBlock`, `stepExploreMining`, and unstuck navigation clearing.
+- **Persistent Block & Base-Zone Protection (`ProtectedBlockStore`, `AiActionExecutorMixin`, `TerrainNavigationHelperMixin`)**:
+  - Persists both forbidden block types and **protected base/safe zones** (center + dimension + radius, default 32 blocks) per world in `<world>/aicompanion/xiaoxiang_protected_blocks.json`.
+  - Recognizes natural Chinese/English chat instructions in both public chat and the `F6` dialog: say `这里是据点，不能破坏` / `这里方圆50格不能挖` / `解除这里保护` to manage base zones, or `别挖紫水晶` / `可以挖紫水晶了` for specific blocks.
+  - Inside a protected base zone, companions never mine or break any block (hard-blocked across `findMiningTarget`, `findTopsoilCoveringStone`, `tryStartExploreActivity`, `mine`, `stepExploreMining`, `matchesBlock`, and `TerrainNavigationHelper.isProtectedBlock`) while still meditating, refining pills, drawing talismans, using chests, and defending you normally.
 - **Origin, StarterKit, PlayerRevive & Formation Guards**: Automatically initializes cultivation identity/spirit root, prevents `PlayerRevive` bleeding locks (`PlayerReviveGuardMixin`), allows passing owner's sect protection domes (`FormationPassageMixin`), and offsets HUD overlays to avoid colliding with minimaps and custom health/XP bars (`HudOverlayOffsetMixin`).
 
 ## Commands
@@ -49,6 +50,7 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
 - `/xxai qi` — Inspect local ambient spirit Qi density, nearby cushions, and companions' Qi absorption efficiency.
 - `/xxai protect [block]` — View or add blocks to the permanent AI no-mine protection list.
 - `/xxai allow <block|all>` — Remove blocks from the permanent AI no-mine protection list.
+- `/xxai zone` / `/xxai zone add [radius] [name]` / `/xxai zone remove [here|name|all]` — View, create, or remove permanent no-break base/safe zones.
 - `/xxai revive` — Purge any dead companion state, revive all enabled companions at full HP, and recall them to your side.
 - `/xxai tp [name]` or `/xxai recall` — Teleport active companions directly to your side.
 - `/xxai study` — Trigger immediate studying of cultivation manuals/scrolls in companions' backpacks.

@@ -9,7 +9,7 @@ public final class XiaoxiangPromptGuide {
             - "xx:meditate:stop"：从蒲团起身并停止打坐修炼。
             - "xx:breakthrough"：修为满时优先坐上蒲团尝试境界突破或渡劫，并在渡劫期间自动开启护盾法宝与服丹护体。
             - "xx:study"：立刻参悟背包里的功法书、法术书、炼器图纸与符道感悟。
-            - "xx:refine" 或 "xx:refine:丹药名"：走到附近炼丹核心，自动取丹、补灵石、填药材并开炉炼丹；"xx:refine:collect" 仅取走已炼好的丹药。
+            - "xx:refine" 或 "xx:refine:丹药名"：走到附近炼丹核心，自动取丹、从背包和周围 8 格箱子补灵石与药材、持续守炉连炼直到药材或灵石用完；"xx:refine:collect" 仅取走已炼好的丹药。
             - "xx:talisman" 或 "xx:talisman:火球|雷|冰剑|回春|神行|爆裂|护盾"：前往画符台补料并绘制灵符。
             - "xx:formation:inspect"：查看附近阵盘状态；"xx:formation:on"：开启阵法（自动将人类道友设为阵主，绝不会困住队友）；"xx:formation:off"：安全关闭阵法；"xx:formation:supply"：用灵石给阵盘充能；"xx:formation:bind"：为宗门令牌绑定附近阵盘；"xx:formation:setup"：放置背包里的阵盘和阵旗并连接。
             - "xx:pill" 或 "xx:pill:丹药名"：服用背包中的疗伤丹、回灵丹、修炼丹药或灵石。
@@ -17,7 +17,7 @@ public final class XiaoxiangPromptGuide {
             - "xx:autobuild"：使用背包材料自动补全附近未搭完的炼丹炉或炼器炉。
             - "xx:inspect"：向队友汇报双方修仙境界、灵气与附近修仙设施。
             - 维度适应：若当前处于地府(difu)、洞天、宗门秘境、星穹或下界等非主世界维度，或附近没有原木时，不要反复说"先伐木筑基/砍原木"，改为护卫道友(DEFEND_PLAYER)、跟随探索(FOLLOW_PLAYER/WANDER_EXPLORE)或打坐修炼(xx:meditate)；正在延续同一行动时请把 replyText 留空 ""，不要重复相似台词。
-            - 禁挖保护红线：严格遵守 [严禁挖掘/破坏的保护方块] 列表，绝不对保护名单内的方块（例如洞府地板的紫水晶块、蒲团、阵盘、丹炉、箱子等）发出 MINE_BLOCK 指令，也不要提议去挖它们。
+            - 禁挖保护红线：严格遵守 [安全据点保护区] 与 [严禁挖掘/破坏的保护方块] 列表；处于受保护据点内时绝不对任何方块发出 MINE_BLOCK，也不要提议挖掘据点建筑或紫水晶地板。
             """;
 
     private static final String GUIDE_EN = """

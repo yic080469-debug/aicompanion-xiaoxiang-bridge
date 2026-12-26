@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -42,6 +43,11 @@ public abstract class AiActionExecutorMixin {
 
     @Shadow
     private Set<BlockPos> skippedMineTargets;
+
+    @Shadow
+    private static boolean canWorkAt(ServerLevel level, ServerPlayer owner, BlockPos position) {
+        throw new AssertionError();
+    }
 
     @Shadow
     private void finish() {
@@ -76,6 +82,31 @@ public abstract class AiActionExecutorMixin {
         if (ProtectedBlockStore.isProtected(state, null, null)) {
             cir.setReturnValue(false);
         }
+    }
+
+    @Redirect(
+            method = {"findMiningTarget", "findTopsoilCoveringStone"},
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/entity/AiActionExecutor;canWorkAt(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/core/BlockPos;)Z"))
+    private boolean xx$skipProtectedMiningCandidate(ServerLevel level, ServerPlayer owner, BlockPos pos) {
+        if (!canWorkAt(level, owner, pos)) {
+            return false;
+        }
+        return !ProtectedBlockStore.isProtected(level.getBlockState(pos), pos, level);
+    }
+
+    @Redirect(
+            method = "tryStartExploreActivity",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/entity/AiActionExecutor;canWorkAt(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/core/BlockPos;)Z",
+                    ordinal = 0))
+    private boolean xx$skipProtectedExploreOre(ServerLevel level, ServerPlayer owner, BlockPos pos) {
+        if (!canWorkAt(level, owner, pos)) {
+            return false;
+        }
+        return !ProtectedBlockStore.isProtected(level.getBlockState(pos), pos, level);
     }
 
     @Inject(method = "findMiningTarget", at = @At("RETURN"), cancellable = true)

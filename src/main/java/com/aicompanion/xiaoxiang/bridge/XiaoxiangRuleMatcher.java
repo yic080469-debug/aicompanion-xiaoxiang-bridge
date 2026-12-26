@@ -26,6 +26,16 @@ public final class XiaoxiangRuleMatcher {
             return null;
         }
 
+        // 0. Base / safe-zone protection chat acknowledgment (offline fallback)
+        if (ProtectedBlockStore.isZoneProtectionSentence(input)) {
+            return new AiDecision(
+                    AiLocale.tr(zh, "明白！这里已设为永久据点保护区，我绝不会破坏这里的任何方块！",
+                            "Understood! This base is now a protected safe zone—I won't break any block here!"),
+                    AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER),
+                    true,
+                    errorSummary);
+        }
+
         // 1. Stop meditation explicitly
         if (containsAny(input, List.of(
                 "停止打坐", "结束打坐", "退出打坐", "别打坐", "不要打坐", "停止修炼", "别修炼", "结束修炼",
@@ -86,15 +96,15 @@ public final class XiaoxiangRuleMatcher {
                     errorSummary);
         }
 
-        // 7. Alchemy refine
+        // 7. Alchemy refine (continuous tending + nearby chest supply)
         if (containsAny(input, List.of(
-                "炼丹", "炼制", "开炉", "炼一炉", "炼药",
+                "连续炼丹", "一直炼丹", "守炉炼丹", "连炼", "炼丹", "炼制", "开炉", "炼一炉", "炼药",
                 "refine pill", "start alchemy", "brew pill"))) {
-            String query = extractAfter(input, List.of("炼制", "炼一炉", "炼丹", "炼药", "refine pill ", "refine ", "alchemy "));
+            String query = extractAfter(input, List.of("连续炼制", "炼制", "炼一炉", "连续炼丹", "一直炼丹", "守炉炼丹", "炼丹", "炼药", "refine pill ", "refine ", "alchemy "));
             String target = query.isEmpty() ? "xx:refine" : "xx:refine:" + query;
             String reply = query.isEmpty()
-                    ? AiLocale.tr(zh, "好，我去附近丹炉检查药材并开炉炼丹！", "Heading to the alchemy furnace to refine pills!")
-                    : AiLocale.tr(zh, "好，我去丹炉试着炼制「" + query + "」！", "Heading to refine " + query + "!");
+                    ? AiLocale.tr(zh, "好，我去丹炉自动从背包和周围箱子补料，持续守炉连炼！", "Heading to the alchemy furnace for continuous refining!")
+                    : AiLocale.tr(zh, "好，我去丹炉持续守炉炼制「" + query + "」！", "Heading to continuously refine " + query + "!");
             return decision(reply, target, errorSummary);
         }
 

@@ -185,6 +185,25 @@ public final class XiaoxiangAiCommands {
                                             .withStyle(removed ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
                                     return removed ? 1 : 0;
                                 })))
+                        .then(Commands.literal("zone")
+                                .executes(ctx -> listProtectedZones(ctx.getSource().getPlayerOrException()))
+                                .then(Commands.literal("list")
+                                        .executes(ctx -> listProtectedZones(ctx.getSource().getPlayerOrException())))
+                                .then(Commands.literal("add")
+                                        .executes(ctx -> addProtectedZone(ctx.getSource().getPlayerOrException(), ProtectedBlockStore.DEFAULT_ZONE_RADIUS, "据点"))
+                                        .then(Commands.argument("radius", IntegerArgumentType.integer(ProtectedBlockStore.MIN_ZONE_RADIUS, ProtectedBlockStore.MAX_ZONE_RADIUS))
+                                                .executes(ctx -> addProtectedZone(ctx.getSource().getPlayerOrException(), IntegerArgumentType.getInteger(ctx, "radius"), "据点"))
+                                                .then(Commands.argument("name", StringArgumentType.greedyString())
+                                                        .executes(ctx -> addProtectedZone(
+                                                                ctx.getSource().getPlayerOrException(),
+                                                                IntegerArgumentType.getInteger(ctx, "radius"),
+                                                                StringArgumentType.getString(ctx, "name"))))))
+                                .then(Commands.literal("remove")
+                                        .executes(ctx -> removeProtectedZone(ctx.getSource().getPlayerOrException(), "here"))
+                                        .then(Commands.argument("target", StringArgumentType.greedyString())
+                                                .executes(ctx -> removeProtectedZone(
+                                                        ctx.getSource().getPlayerOrException(),
+                                                        StringArgumentType.getString(ctx, "target"))))))
         );
     }
 
@@ -271,6 +290,55 @@ public final class XiaoxiangAiCommands {
             }
         }
         return 1;
+    }
+
+    private static int listProtectedZones(ServerPlayer player) {
+        List<ProtectedBlockStore.ProtectedZone> zones = ProtectedBlockStore.listZones();
+        if (zones.isEmpty()) {
+            player.sendSystemMessage(Component.literal(
+                    "[AI保护] 当前未设置任何据点保护区。可直接打字说「这里是据点不能破坏」或输入 /xxai zone add [半径] [名称]。")
+                    .withStyle(ChatFormatting.YELLOW));
+            return 1;
+        }
+        player.sendSystemMessage(Component.literal("=== 永久据点保护区（共 " + zones.size() + " 个）===")
+                .withStyle(ChatFormatting.GOLD));
+        ProtectedBlockStore.ProtectedZone current = ProtectedBlockStore.findZoneContaining(
+                player.serverLevel(), player.blockPosition());
+        for (ProtectedBlockStore.ProtectedZone z : zones) {
+            boolean here = current == z || (current != null && current.name.equals(z.name)
+                    && current.x == z.x && current.z == z.z && current.dimension.equals(z.dimension));
+            player.sendSystemMessage(Component.literal("  • " + z.describe() + (here ? " [你当前在此据点内]" : ""))
+                    .withStyle(here ? ChatFormatting.GREEN : ChatFormatting.AQUA));
+        }
+        player.sendSystemMessage(Component.literal("  用法：/xxai zone add [半径] [名称] | /xxai zone remove [here|名称|all]")
+                .withStyle(ChatFormatting.GRAY));
+        return zones.size();
+    }
+
+    private static int addProtectedZone(ServerPlayer player, int radius, String name) {
+        ProtectedBlockStore.ProtectedZone zone = ProtectedBlockStore.addOrUpdateZone(
+                name, player.serverLevel(), player.blockPosition(), radius);
+        int stopped = ProtectedBlockStore.cancelProtectedMiningForOwner(player);
+        String stopNote = stopped > 0 ? "，并立刻叫停了 " + stopped + " 位伙伴的挖掘" : "";
+        player.sendSystemMessage(Component.literal(
+                "[AI保护] 已设置永久据点保护区 " + zone.describe() + stopNote
+                        + "！据点内伙伴绝不会挖掘/破坏任何方块，但可正常打坐、炼丹、画符、整理箱子与护卫。")
+                .withStyle(ChatFormatting.GREEN));
+        return 1;
+    }
+
+    private static int removeProtectedZone(ServerPlayer player, String target) {
+        int removed = ProtectedBlockStore.removeZoneAtOrByName(player.serverLevel(), player.blockPosition(), target);
+        if (removed > 0) {
+            player.sendSystemMessage(Component.literal(
+                    "[AI保护] 已移除 " + removed + " 个据点保护区（剩余 " + ProtectedBlockStore.listZones().size() + " 个）。")
+                    .withStyle(ChatFormatting.GREEN));
+            return removed;
+        }
+        player.sendSystemMessage(Component.literal(
+                "[AI保护] 未找到匹配的据点保护区（" + target + "）。可用 /xxai zone 查看全部列表。")
+                .withStyle(ChatFormatting.YELLOW));
+        return 0;
     }
 
     private static int purgeBarriers(ServerPlayer player, int radius) {

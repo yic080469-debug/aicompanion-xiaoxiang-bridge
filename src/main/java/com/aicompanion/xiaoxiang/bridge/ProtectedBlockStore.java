@@ -5,6 +5,8 @@ import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.xiaoxiang.AiCompanionXiaoxiangMod;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import com.xiaoxiang.cultivation.block.CushionBlock;
 import java.io.IOException;
@@ -55,30 +57,89 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.registries.ForgeRegistries;
 
 /**
- * Per-world persistent block-protection store for AI companions.
+ * Per-world persistent block-type AND base/safe-zone protection store for AI companions.
  *
- * <p>Solves three structural gaps in base aicompanion:
- * 1) Chat memory only retains the last 12 lines, so "don't mine amethyst" scrolls out within minutes.
- * 2) Non-broadcast chat only routes to the single nearest companion.
- * 3) AiActionExecutor / TerrainNavigationHelper have no user-configurable block blacklist.
- *
- * <p>Persists to {@code <world>/aicompanion/xiaoxiang_protected_blocks.json}, feeds the active list into
- * every LLM sensory snapshot, intercepts chat prohibitions in real time, and hard-blocks execution across
- * mining, explore-mining, pointed targets, and unstuck navigation digging.
+ * <p>Persists to {@code <world>/aicompanion/xiaoxiang_protected_blocks.json}, feeds both active block
+ * bans and nearby protected base zones into every LLM sensory snapshot, intercepts natural Chinese/English
+ * chat instructions ("这里是据点，不能破坏", "别挖紫水晶", "解除据点保护"), and hard-blocks execution across
+ * mining scans, pointed mining, explore mining, topsoil digging, and unstuck navigation clearing.
  */
 public final class ProtectedBlockStore {
     public static final String WILDCARD_ALL = "*";
+    public static final int DEFAULT_ZONE_RADIUS = 32;
+    public static final int MIN_ZONE_RADIUS = 6;
+    public static final int MAX_ZONE_RADIUS = 128;
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type LIST_TYPE = new TypeToken<List<String>>() {}.getType();
 
     private static final List<String> DEFAULT_PROTECTED = List.of("紫水晶");
 
     private static final Set<String> PROTECTED_ENTRIES = new LinkedHashSet<>();
+    private static final List<ProtectedZone> PROTECTED_ZONES = new ArrayList<>();
     private static volatile Path activeFile;
 
     private static final Map<UUID, ChatDedup> LAST_PROCESSED_CHAT = new ConcurrentHashMap<>();
 
     private record ChatDedup(String normalizedText, int serverTick) {}
+
+    public static final class ProtectedZone {
+        public String name = "据点";
+        public String dimension = "minecraft:overworld";
+        public int x;
+        public int y;
+        public int z;
+        public int radius = DEFAULT_ZONE_RADIUS;
+
+        public ProtectedZone() {
+        }
+
+        public ProtectedZone(String name, String dimension, int x, int y, int z, int radius) {
+            this.name = (name == null || name.isBlank()) ? "据点" : name.strip();
+            this.dimension = (dimension == null || dimension.isBlank()) ? "minecraft:overworld" : dimension.strip();
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.radius = clampRadius(radius);
+        }
+
+        public boolean contains(ResourceLocation dimId, BlockPos pos) {
+            if (dimId == null || pos == null || !this.dimension.equals(dimId.toString())) {
+                return false;
+            }
+            long dx = pos.getX() - this.x;
+            long dz = pos.getZ() - this.z;
+            int dy = Math.abs(pos.getY() - this.y);
+            int verticalLimit = Math.max(this.radius, 32);
+            return (dx * dx + dz * dz) <= (long) this.radius * (long) this.radius && dy <= verticalLimit;
+        }
+
+        public boolean isNear(ResourceLocation dimId, BlockPos pos, int margin) {
+            if (dimId == null || pos == null || !this.dimension.equals(dimId.toString())) {
+                return false;
+            }
+            long dx = pos.getX() - this.x;
+            long dz = pos.getZ() - this.z;
+            long r = this.radius + margin;
+            return (dx * dx + dz * dz) <= r * r && Math.abs(pos.getY() - this.y) <= Math.max(this.radius, 32) + margin;
+        }
+
+        public String describe() {
+            return "「" + name + "」(" + x + ", " + y + ", " + z + " | 半径 " + radius + " 格 | " + dimension + ")";
+        }
+    }
+
+    private static final class PersistedData {
+        List<String> blocks = new ArrayList<>();
+        List<ProtectedZone> zones = new ArrayList<>();
+    }
+
+    private static final Pattern RADIUS_PATTERN = Pattern.compile(
+            "(?:方圆|半径|周围|范围|radius\\s*)?(\\d{1,3})\\s*(?:格|米|块|blocks?|m\\b)",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern ZONE_NAME_PATTERN = Pattern.compile(
+            "(?:设为|设成|标记为|命名为|叫|称作|是(?:我的|咱们的|我们的)?)(?:保护区|安全区)?([\\u4e00-\\u9fa5A-Za-z0-9_]{1,16})");
 
     private static final Pattern ZH_FORBID_PATTERN = Pattern.compile(
             "(?:千万别|请不要|请勿|绝对别|不要|不准|不许|禁止|严禁|不让|不给|停止|别)"
@@ -100,6 +161,25 @@ public final class ProtectedBlockStore {
     private static final Pattern EN_ALLOW_PATTERN = Pattern.compile(
             "(?:allow|unblock|can)\\s+(?:mining|digging|breaking|mine|dig|break)\\s+([^,.!?;\\n]+)",
             Pattern.CASE_INSENSITIVE);
+
+    private static final List<String> ZONE_PLACE_WORDS = List.of(
+            "这里", "这儿", "这边", "此处", "这个地方", "这块", "这片", "附近", "周围",
+            "据点", "基地", "洞府", "家里", "我家", "咱们家", "咱家", "家园", "领地", "安全区", "保护区",
+            "this area", "this base", "this place", "my base", "our base", "home base", "safe zone", "here");
+
+    private static final List<String> ZONE_PROTECT_VERBS = List.of(
+            "不能破坏", "不可破坏", "禁止破坏", "别破坏", "不要破坏", "不准破坏", "不许破坏",
+            "不能拆", "别拆", "不要拆", "不准拆", "禁止拆",
+            "不能挖", "不可挖", "禁止挖", "别挖", "不要挖", "不准挖", "禁挖",
+            "不能动", "别动", "保护", "设为据点", "设成据点", "设为基地", "设为洞府", "标记为据点",
+            "是据点", "是基地", "是洞府", "是我家", "是咱们家", "是安全区", "是保护区",
+            "protect", "don't break", "do not break", "don't mine", "do not mine", "no mining", "no grief", "safe zone");
+
+    private static final List<String> ZONE_REMOVE_PHRASES = List.of(
+            "解除这里保护", "取消这里保护", "解除据点保护", "取消据点保护", "解除基地保护", "取消基地保护",
+            "解除洞府保护", "取消洞府保护", "解除保护区", "取消保护区", "取消据点", "删除据点", "移除据点",
+            "这里可以破坏", "这里可以挖", "据点可以破坏", "据点可以挖",
+            "unprotect here", "remove base protection", "remove safe zone", "unprotect base");
 
     private static final List<String> XIAOXIANG_PROTECTED_PATHS = List.of(
             "cushion", "formation", "flag", "plate", "alchemy", "refining",
@@ -159,8 +239,7 @@ public final class ProtectedBlockStore {
     );
 
     private static final Set<String> FLOOR_KEYWORDS = Set.of(
-            "地板", "地面", "脚下", "脚下的方块", "脚下地板", "地砖", "平台", "台子",
-            "家", "我家", "家里", "房子", "建筑", "洞府", "基地", "floor", "base", "house", "home");
+            "地板", "地面", "脚下", "脚下的方块", "脚下地板", "地砖", "平台", "台子", "floor");
 
     private static final Set<String> ALL_KEYWORDS = Set.of(
             "*", "all", "everything", "any", "anything", "blocks",
@@ -178,6 +257,7 @@ public final class ProtectedBlockStore {
     public static void onServerStopping(ServerStoppingEvent event) {
         synchronized (ProtectedBlockStore.class) {
             PROTECTED_ENTRIES.clear();
+            PROTECTED_ZONES.clear();
             activeFile = null;
         }
         LAST_PROCESSED_CHAT.clear();
@@ -193,6 +273,7 @@ public final class ProtectedBlockStore {
 
     public static synchronized void loadForServer(MinecraftServer server) {
         PROTECTED_ENTRIES.clear();
+        PROTECTED_ZONES.clear();
         LAST_PROCESSED_CHAT.clear();
         if (server == null) {
             activeFile = null;
@@ -208,13 +289,40 @@ public final class ProtectedBlockStore {
             return;
         }
         try {
-            String json = Files.readString(file, StandardCharsets.UTF_8);
-            List<String> parsed = GSON.fromJson(json, LIST_TYPE);
-            if (parsed != null) {
-                for (String raw : parsed) {
-                    String clean = normalizeEntry(raw);
-                    if (!clean.isEmpty()) {
-                        PROTECTED_ENTRIES.add(clean);
+            String json = Files.readString(file, StandardCharsets.UTF_8).strip();
+            if (json.isEmpty()) {
+                PROTECTED_ENTRIES.addAll(DEFAULT_PROTECTED);
+                return;
+            }
+            JsonElement root = JsonParser.parseString(json);
+            if (root.isJsonArray()) {
+                // Backward compatibility with legacy list format
+                List<String> parsed = GSON.fromJson(root, LIST_TYPE);
+                if (parsed != null) {
+                    for (String raw : parsed) {
+                        String clean = normalizeEntry(raw);
+                        if (!clean.isEmpty()) {
+                            PROTECTED_ENTRIES.add(clean);
+                        }
+                    }
+                }
+            } else if (root.isJsonObject()) {
+                PersistedData data = GSON.fromJson(root, PersistedData.class);
+                if (data != null) {
+                    if (data.blocks != null) {
+                        for (String raw : data.blocks) {
+                            String clean = normalizeEntry(raw);
+                            if (!clean.isEmpty()) {
+                                PROTECTED_ENTRIES.add(clean);
+                            }
+                        }
+                    }
+                    if (data.zones != null) {
+                        for (ProtectedZone z : data.zones) {
+                            if (z != null && z.dimension != null && !z.dimension.isBlank()) {
+                                PROTECTED_ZONES.add(new ProtectedZone(z.name, z.dimension, z.x, z.y, z.z, z.radius));
+                            }
+                        }
                     }
                 }
             }
@@ -231,7 +339,10 @@ public final class ProtectedBlockStore {
         }
         try {
             Files.createDirectories(file.getParent());
-            Files.writeString(file, GSON.toJson(new ArrayList<>(PROTECTED_ENTRIES)), StandardCharsets.UTF_8);
+            PersistedData data = new PersistedData();
+            data.blocks = new ArrayList<>(PROTECTED_ENTRIES);
+            data.zones = new ArrayList<>(PROTECTED_ZONES);
+            Files.writeString(file, GSON.toJson(data), StandardCharsets.UTF_8);
         } catch (IOException | RuntimeException ex) {
             AiCompanionXiaoxiangMod.LOGGER.warn("[AI Companion x Xiaoxiang] Failed to save xiaoxiang_protected_blocks.json", ex);
         }
@@ -239,6 +350,64 @@ public final class ProtectedBlockStore {
 
     public static synchronized List<String> listEntries() {
         return new ArrayList<>(PROTECTED_ENTRIES);
+    }
+
+    public static synchronized List<ProtectedZone> listZones() {
+        return new ArrayList<>(PROTECTED_ZONES);
+    }
+
+    public static synchronized ProtectedZone addOrUpdateZone(String name, ServerLevel level, BlockPos center, int radius) {
+        String dim = level.dimension().location().toString();
+        String cleanName = (name == null || name.isBlank()) ? "据点" : cleanZoneName(name);
+        int r = clampRadius(radius);
+        // Replace existing zone with the same name in the same dimension or overlapping very closely (< 10 blocks)
+        PROTECTED_ZONES.removeIf(z -> z.dimension.equals(dim) && (z.name.equalsIgnoreCase(cleanName)
+                || (Math.abs(z.x - center.getX()) <= 10 && Math.abs(z.z - center.getZ()) <= 10 && Math.abs(z.y - center.getY()) <= 12)));
+        ProtectedZone zone = new ProtectedZone(cleanName, dim, center.getX(), center.getY(), center.getZ(), r);
+        PROTECTED_ZONES.add(zone);
+        save();
+        return zone;
+    }
+
+    public static synchronized int removeZoneAtOrByName(ServerLevel level, BlockPos pos, String query) {
+        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        if ("all".equals(q) || "全部".equals(q) || "所有".equals(q)) {
+            int n = PROTECTED_ZONES.size();
+            PROTECTED_ZONES.clear();
+            if (n > 0) {
+                save();
+            }
+            return n;
+        }
+        int before = PROTECTED_ZONES.size();
+        if (q.isEmpty() || "here".equals(q) || "这里".equals(q) || "此处".equals(q)) {
+            ResourceLocation dim = level != null ? level.dimension().location() : null;
+            PROTECTED_ZONES.removeIf(z -> dim != null && pos != null && z.contains(dim, pos));
+        } else {
+            PROTECTED_ZONES.removeIf(z -> z.name.toLowerCase(Locale.ROOT).contains(q));
+        }
+        int removed = before - PROTECTED_ZONES.size();
+        if (removed > 0) {
+            save();
+        }
+        return removed;
+    }
+
+    public static ProtectedZone findZoneContaining(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null) {
+            return null;
+        }
+        ResourceLocation dim = level.dimension().location();
+        for (ProtectedZone z : listZones()) {
+            if (z.contains(dim, pos)) {
+                return z;
+            }
+        }
+        return null;
+    }
+
+    public static boolean isInsideProtectedZone(ServerLevel level, BlockPos pos) {
+        return findZoneContaining(level, pos) != null;
     }
 
     public static synchronized String addEntry(String raw) {
@@ -279,17 +448,14 @@ public final class ProtectedBlockStore {
         return removed;
     }
 
-    public static synchronized int clearUserEntries() {
-        int count = PROTECTED_ENTRIES.size();
-        PROTECTED_ENTRIES.clear();
-        save();
-        return count;
-    }
-
     /**
-     * Checks whether a block at {@code pos} must never be mined or broken by AI companions.
+     * Checks whether a block at {@code pos} must never be mined or broken by AI companions
+     * (either inside a protected base zone, a critical cultivation/home facility, or in the banned block list).
      */
     public static boolean isProtected(BlockState state, BlockPos pos, ServerLevel level) {
+        if (pos != null && level != null && isInsideProtectedZone(level, pos)) {
+            return true;
+        }
         if (state == null || state.isAir()) {
             return false;
         }
@@ -447,9 +613,8 @@ public final class ProtectedBlockStore {
     }
 
     /**
-     * Parses natural-language prohibitions ("别挖紫水晶", "不要拆地板", "可以挖紫水晶了") from either
-     * public chat or the F6 companion dialog, updates persistent protection, and interrupts active
-     * protected mining across ALL owned companions immediately.
+     * Parses natural-language zone protections ("这里是据点，不能破坏", "这里方圆50格不能挖", "解除据点保护")
+     * and block prohibitions ("别挖紫水晶", "可以挖紫水晶了") from public chat or F6 dialog.
      */
     public static boolean handleChatProhibition(ServerPlayer player, String rawMessage) {
         if (player == null || rawMessage == null || rawMessage.isBlank()) {
@@ -468,8 +633,41 @@ public final class ProtectedBlockStore {
         if (prev != null && prev.normalizedText().equals(norm) && Math.abs(tick - prev.serverTick()) <= 20) {
             return false;
         }
+        String low = norm.toLowerCase(Locale.ROOT);
 
-        // 1. Check explicit allow / unban first so "可以挖紫水晶了" doesn't collide
+        // 0A. Check base/zone REMOVE intent first
+        if (containsAny(low, ZONE_REMOVE_PHRASES)) {
+            LAST_PROCESSED_CHAT.put(player.getUUID(), new ChatDedup(norm, tick));
+            int removed = removeZoneAtOrByName(player.serverLevel(), player.blockPosition(), "here");
+            if (removed > 0) {
+                player.sendSystemMessage(Component.literal(
+                        "[AI保护] 已解除此处 " + removed + " 个据点保护区（当前剩余据点：" + listZones().size() + " 个）。")
+                        .withStyle(ChatFormatting.AQUA));
+            } else {
+                player.sendSystemMessage(Component.literal(
+                        "[AI保护] 你当前位置不在任何保护据点内，可用 /xxai zone 查看全部据点或 /xxai zone remove <名称>。")
+                        .withStyle(ChatFormatting.YELLOW));
+            }
+            return true;
+        }
+
+        // 0B. Check base/zone PROTECT intent ("这里是据点，不能破坏", "把这里设为洞府，别挖", "这里方圆50格禁止破坏")
+        if (isZoneProtectionSentence(low)) {
+            LAST_PROCESSED_CHAT.put(player.getUUID(), new ChatDedup(norm, tick));
+            int radius = extractRadius(norm, DEFAULT_ZONE_RADIUS);
+            String zoneName = extractZoneName(norm);
+            ProtectedZone zone = addOrUpdateZone(zoneName, player.serverLevel(), player.blockPosition(), radius);
+            int interrupted = cancelProtectedMiningForOwner(player);
+            String stopNote = interrupted > 0 ? "，并立刻叫停了 " + interrupted + " 位伙伴的挖掘" : "";
+            player.sendSystemMessage(Component.literal(
+                    "[AI保护] 已将此处设为永久据点保护区 " + zone.describe() + "！"
+                            + "全体伙伴在据点内绝不会破坏/挖掘任何方块（可正常打坐、炼丹、画符、整理箱子与护卫）"
+                            + stopNote + "。可用 /xxai zone 管理或说「解除这里保护」。")
+                    .withStyle(ChatFormatting.GREEN));
+            return true;
+        }
+
+        // 1. Check explicit block allow / unban
         Matcher allowMatcher = ZH_ALLOW_PATTERN.matcher(norm);
         if (!allowMatcher.find()) {
             allowMatcher = EN_ALLOW_PATTERN.matcher(norm);
@@ -498,7 +696,7 @@ public final class ProtectedBlockStore {
             }
         }
 
-        // 2. Check forbid / protect phrases
+        // 2. Check block forbid / protect phrases
         Matcher forbidMatcher = ZH_FORBID_PATTERN.matcher(norm);
         if (!forbidMatcher.find()) {
             forbidMatcher = EN_FORBID_PATTERN.matcher(norm);
@@ -516,12 +714,11 @@ public final class ProtectedBlockStore {
         LAST_PROCESSED_CHAT.put(player.getUUID(), new ChatDedup(norm, tick));
         String rawTarget = cleanExtractedTarget(forbidMatcher.group(1));
 
-        // Generic "别挖了" / "停止挖" -> interrupt active mining without permanently banning every block
-        if (rawTarget.isEmpty() || rawTarget.equals("了") || rawTarget.equals("东西") || rawTarget.equals("这里")) {
+        if (rawTarget.isEmpty() || rawTarget.equals("了") || rawTarget.equals("东西")) {
             int stopped = cancelAllMiningForOwner(player);
             if (stopped > 0) {
                 player.sendSystemMessage(Component.literal(
-                        "[AI保护] 已立刻叫停 " + stopped + " 位伙伴的当前挖掘任务。如需永久禁挖某种方块，请说「别挖紫水晶」或输入 /xxai protect <方块名>。")
+                        "[AI保护] 已立刻叫停 " + stopped + " 位伙伴的当前挖掘任务。如需保护整个据点，请说「这里是据点不能破坏」或输入 /xxai zone add。")
                         .withStyle(ChatFormatting.GREEN));
             }
             return true;
@@ -532,8 +729,8 @@ public final class ProtectedBlockStore {
             if (piece.isEmpty()) {
                 continue;
             }
-            String low = piece.toLowerCase(Locale.ROOT);
-            if (FLOOR_KEYWORDS.contains(low)) {
+            String pieceLow = piece.toLowerCase(Locale.ROOT);
+            if (FLOOR_KEYWORDS.contains(pieceLow)) {
                 String floorBlock = detectFloorBlockUnderPlayer(player);
                 if (!floorBlock.isEmpty()) {
                     String addedFloor = addEntry(floorBlock);
@@ -562,6 +759,78 @@ public final class ProtectedBlockStore {
         return true;
     }
 
+    public static boolean isZoneProtectionSentence(String low) {
+        if (low == null || low.isEmpty()) {
+            return false;
+        }
+        if (low.contains("解除") || low.contains("取消") || low.contains("允许") || low.contains("可以挖") || low.contains("可以破坏")) {
+            return false;
+        }
+        boolean hasPlace = containsAny(low, ZONE_PLACE_WORDS);
+        boolean hasVerb = containsAny(low, ZONE_PROTECT_VERBS);
+        return hasPlace && hasVerb;
+    }
+
+    private static int extractRadius(String text, int fallback) {
+        Matcher m = RADIUS_PATTERN.matcher(text);
+        if (m.find()) {
+            try {
+                return clampRadius(Integer.parseInt(m.group(1)));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return clampRadius(fallback);
+    }
+
+    private static String extractZoneName(String text) {
+        if (text.contains("洞府")) {
+            return "洞府";
+        }
+        if (text.contains("基地")) {
+            return "基地";
+        }
+        if (text.contains("据点")) {
+            return "据点";
+        }
+        if (text.contains("我家") || text.contains("家里") || text.contains("咱们家") || text.contains("家园")) {
+            return "家园";
+        }
+        Matcher m = ZONE_NAME_PATTERN.matcher(text);
+        if (m.find()) {
+            String candidate = cleanZoneName(m.group(1));
+            if (!candidate.isEmpty() && !candidate.equals("不能") && !candidate.equals("不要") && !candidate.equals("不可")) {
+                return candidate;
+            }
+        }
+        return "据点";
+    }
+
+    private static String cleanZoneName(String raw) {
+        if (raw == null) {
+            return "据点";
+        }
+        String s = raw.replace('\r', ' ').replace('\n', ' ')
+                .replaceAll("[。！？!?,，.～~\\s\"'「」【】]+", "")
+                .strip();
+        if (s.length() > 16) {
+            s = s.substring(0, 16);
+        }
+        return s.isEmpty() ? "据点" : s;
+    }
+
+    private static int clampRadius(int r) {
+        return Math.max(MIN_ZONE_RADIUS, Math.min(MAX_ZONE_RADIUS, r));
+    }
+
+    private static boolean containsAny(String text, List<String> needles) {
+        for (String n : needles) {
+            if (text.contains(n)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static int cancelProtectedMiningForOwner(ServerPlayer owner) {
         if (owner == null || owner.getServer() == null) {
             return 0;
@@ -569,16 +838,17 @@ public final class ProtectedBlockStore {
         int count = 0;
         for (CompanionAgent companion : CultivationCompanionGuards.findAllOwnedCompanions(owner.getServer(), owner.getUUID())) {
             boolean interrupted = false;
+            ServerLevel sl = companion.asEntity().level() instanceof ServerLevel l ? l : null;
             BlockPos pointed = companion.pointedBlockPos();
-            if (pointed != null && companion.asEntity().level() instanceof ServerLevel sl
-                    && isProtected(sl.getBlockState(pointed), pointed, sl)) {
+            if (pointed != null && sl != null && isProtected(sl.getBlockState(pointed), pointed, sl)) {
                 companion.clearPointedBlock();
                 interrupted = true;
             }
+            boolean companionInZone = sl != null && isInsideProtectedZone(sl, companion.asEntity().blockPosition());
             AiActionCommand current = companion.action();
             if (current != null && current.type() == AiActionCommand.ActionType.MINE_BLOCK) {
                 String t = current.target();
-                if (t == null || t.isBlank() || isTargetQueryProtected(t) || interrupted) {
+                if (companionInZone || t == null || t.isBlank() || isTargetQueryProtected(t) || interrupted) {
                     companion.stopMoving();
                     companion.setTaskStatusText("");
                     companion.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
@@ -680,7 +950,7 @@ public final class ProtectedBlockStore {
     public static String formatListForPlayer() {
         List<String> entries = listEntries();
         if (entries.isEmpty()) {
-            return "无自定义禁挖（仍自动保护蒲团/阵盘/丹炉/箱子/床等修仙与家居设施）";
+            return "无自定义禁挖（仍自动保护蒲团/阵盘/丹炉/箱子/床等设施）";
         }
         List<String> labels = new ArrayList<>(entries.size());
         for (String e : entries) {
@@ -689,23 +959,50 @@ public final class ProtectedBlockStore {
         return String.join("、", labels);
     }
 
-    public static String formatPromptLine(boolean zh) {
+    public static List<String> formatPromptLines(CompanionAgent companion, ServerLevel level, boolean zh) {
+        List<String> lines = new ArrayList<>();
+        // 1. Base/Safe Zone status if companion is inside or right next to a protected zone
+        if (companion != null && level != null) {
+            BlockPos pos = companion.asEntity().blockPosition();
+            ResourceLocation dim = level.dimension().location();
+            ProtectedZone inside = findZoneContaining(level, pos);
+            if (inside != null) {
+                lines.add(zh
+                        ? "[安全据点保护区] 你正位于受保护的据点「" + inside.name + "」(中心 " + inside.x + "," + inside.y + "," + inside.z
+                                + "，半径 " + inside.radius + " 格)内！据点内严禁挖掘或破坏任何方块（但可正常打坐、炼丹、画符、整理箱子、护卫）。"
+                        : "[Protected Base Zone] You are inside protected base \"" + inside.name + "\" (radius " + inside.radius
+                                + "). NEVER mine or break any block here; meditating, alchemy, talismans, chests, and guarding are fine.");
+            } else {
+                for (ProtectedZone z : listZones()) {
+                    if (z.isNear(dim, pos, 16)) {
+                        lines.add(zh
+                                ? "[安全据点保护区] 附近存在受保护的据点「" + z.name + "」(中心 " + z.x + "," + z.y + "," + z.z
+                                        + "，半径 " + z.radius + " 格)，切勿挖掘或破坏据点范围内的任何方块！"
+                                : "[Protected Base Zone] Nearby protected base \"" + z.name + "\" (radius " + z.radius
+                                        + ")—do not mine or break any block inside it!");
+                        break;
+                    }
+                }
+            }
+        }
+        // 2. Banned block list
         List<String> entries = listEntries();
         if (entries.isEmpty()) {
-            return zh
+            lines.add(zh
                     ? "[严禁挖掘/破坏的保护方块] 绝对禁止挖掘或破坏蒲团、阵盘、阵旗、丹炉、炼器炉、画符台、箱子、床等洞府设施。"
-                    : "[Protected Blocks - DO NOT MINE] Never mine cushions, formation plates/flags, alchemy/refining furnaces, talisman tables, chests, or beds.";
+                    : "[Protected Blocks - DO NOT MINE] Never mine cushions, formation plates/flags, alchemy/refining furnaces, talisman tables, chests, or beds.");
+        } else {
+            List<String> labels = new ArrayList<>(entries.size());
+            for (String e : entries) {
+                labels.add(displayEntryLabel(e));
+            }
+            String joined = String.join(zh ? "、" : ", ", labels);
+            lines.add(zh
+                    ? "[严禁挖掘/破坏的保护方块] 绝对禁止挖掘、破坏或提议去挖：" + joined
+                            + "（以及蒲团、阵盘、丹炉、箱子、床等洞府设施）。即使脚下或周围全是这些方块，也绝不要执行 MINE_BLOCK 去挖它们！"
+                    : "[Protected Blocks - DO NOT MINE] Strictly forbidden to mine, break, or suggest mining: " + joined
+                            + " (plus cushions, formations, furnaces, chests, beds). Never issue MINE_BLOCK for them even if standing on them!");
         }
-        List<String> labels = new ArrayList<>(entries.size());
-        for (String e : entries) {
-            labels.add(displayEntryLabel(e));
-        }
-        String joined = String.join(zh ? "、" : ", ", labels);
-        if (zh) {
-            return "[严禁挖掘/破坏的保护方块] 绝对禁止挖掘、破坏或提议去挖：" + joined
-                    + "（以及蒲团、阵盘、丹炉、箱子、床等洞府设施）。即使脚下或周围全是这些方块，也绝不要执行 MINE_BLOCK 去挖它们！";
-        }
-        return "[Protected Blocks - DO NOT MINE] Strictly forbidden to mine, break, or suggest mining: " + joined
-                + " (plus cushions, formations, furnaces, chests, beds). Never issue MINE_BLOCK for them even if standing on them!";
+        return lines;
     }
 }
