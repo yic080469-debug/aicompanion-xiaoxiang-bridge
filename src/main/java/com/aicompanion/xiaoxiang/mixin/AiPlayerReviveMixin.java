@@ -2,12 +2,14 @@ package com.aicompanion.xiaoxiang.mixin;
 
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.damagesource.DamageSource;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Fixes AI Companion's permanent-death bug and provides smooth cultivation-style lethal rescue:
@@ -47,6 +49,20 @@ public abstract class AiPlayerReviveMixin {
         AiPlayerEntity self = (AiPlayerEntity) (Object) this;
         if (!self.level().isClientSide() && CultivationCompanionGuards.handleLethalRescue(self, source)) {
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z", at = @At("TAIL"))
+    private void xx$handleTacticalHurtReaction(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+        if (!Boolean.TRUE.equals(cir.getReturnValue())) {
+            return;
+        }
+        AiPlayerEntity self = (AiPlayerEntity) (Object) this;
+        if (!self.level().isClientSide() && self.isAlive()) {
+            try {
+                XiaoxiangCombatTactics.onCompanionHurt(self, source, amount);
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

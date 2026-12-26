@@ -52,6 +52,7 @@ public record S2CRosterSnapshotPacket(
             String alchemyRank,
             String refiningRank,
             String sectSummary,
+            String combatStance,
             boolean swordFlying,
             boolean canSwordFly,
             int techniqueCapacity,
@@ -97,6 +98,7 @@ public record S2CRosterSnapshotPacket(
             buf.writeUtf(safe(alchemyRank), 64);
             buf.writeUtf(safe(refiningRank), 64);
             buf.writeUtf(safe(sectSummary), 96);
+            buf.writeUtf(safe(combatStance), 24);
             buf.writeBoolean(swordFlying);
             buf.writeBoolean(canSwordFly);
             buf.writeVarInt(techniqueCapacity);
@@ -144,6 +146,7 @@ public record S2CRosterSnapshotPacket(
                     buf.readUtf(64),
                     buf.readUtf(64),
                     buf.readUtf(96),
+                    buf.readUtf(24),
                     buf.readBoolean(),
                     buf.readBoolean(),
                     buf.readVarInt(),

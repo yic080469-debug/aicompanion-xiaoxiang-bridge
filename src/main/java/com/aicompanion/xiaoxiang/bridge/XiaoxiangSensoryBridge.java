@@ -130,6 +130,17 @@ public final class XiaoxiangSensoryBridge {
             lines.add(sanitize((zh ? "[附近可交易修士/摊位] " : "[Nearby Traders/Stalls] ") + traders));
         }
 
+        // 3C. Combat stance & nearby hostile threat evaluation (realm / HP / fight-or-avoid rating)
+        XiaoxiangCombatTactics.CombatStance stance = XiaoxiangCombatTactics.getStance(companion);
+        String threats = XiaoxiangCombatTactics.summarizeNearbyThreats(companion, serverLevel, zh);
+        if (!threats.isEmpty()) {
+            lines.add(sanitize(zh
+                    ? "[战斗姿态与敌怪威胁] 姿态:" + stance.labelZh() + " | 附近敌怪: " + threats
+                    : "[Combat Stance & Threats] stance=" + stance.id() + " | " + threats));
+        } else if (zh) {
+            lines.add(sanitize("[战斗姿态] " + stance.labelZh() + "（不主动招惹高危强敌/BOSS，残血自动开盾吃丹撤退）"));
+        }
+
         // 4. Cultivation bag summary + matching alchemy recipe hints
         String supplyAndRecipes = summarizeSuppliesAndRecipes(serverLevel, companion, zh);
         if (!supplyAndRecipes.isEmpty()) {

@@ -190,6 +190,7 @@ public final class CultivationCompanionGuards {
         }
         aiPlayer.setLastHurtByMob(null);
         aiPlayer.stopWork();
+        XiaoxiangCombatTactics.onLethalRescueTriggered(aiPlayer, source);
         aiPlayer.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
         cureSoulStateIfNeeded(aiPlayer);
 
@@ -279,6 +280,7 @@ public final class CultivationCompanionGuards {
         maid.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 240, 0, false, true));
         maid.setLastHurtByMob(null);
         maid.stopWork();
+        XiaoxiangCombatTactics.onLethalRescueTriggered(maid, source);
         maid.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
 
         MinecraftServer server = maid.getServer();
@@ -406,6 +408,14 @@ public final class CultivationCompanionGuards {
     public static void onLivingAttack(LivingAttackEvent event) {
         if (isFriendlyDamage(event.getSource(), event.getEntity())) {
             event.setCanceled(true);
+            return;
+        }
+        // Channel B: Record manual owner engagement so companions can cooperatively assist with ranged kiting
+        if (event.getSource() != null && event.getEntity() != null && !event.getEntity().level().isClientSide()) {
+            Entity attacker = unwrapProjectileOwner(event.getSource().getEntity());
+            if (attacker instanceof ServerPlayer humanOwner && !(humanOwner instanceof AiPlayerEntity)) {
+                XiaoxiangCombatTactics.markOwnerEngagedTarget(humanOwner, event.getEntity());
+            }
         }
     }
 
@@ -571,6 +581,7 @@ public final class CultivationCompanionGuards {
         CompanionStudyService.clearFor(id);
         XiaoxiangActionHandler.clearBreakthroughCaches(id);
         XiaoxiangFlightAndSwordService.clearState(id);
+        XiaoxiangCombatTactics.clearFor(id);
     }
 
     @SubscribeEvent
@@ -582,6 +593,7 @@ public final class CultivationCompanionGuards {
         OWNER_AUTO_REVIVE_COOLDOWN.clear();
         CompanionStudyService.clearCache();
         XiaoxiangActionHandler.clearBreakthroughCaches(null);
+        XiaoxiangCombatTactics.clearFor(null);
     }
 
     @SubscribeEvent

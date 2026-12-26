@@ -4,9 +4,10 @@ import com.aicompanion.entity.AiActionExecutor;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.util.AiLocale;
+import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
-import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatBridge;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangSmartCraftService;
 import java.util.Locale;
 import java.util.Set;
@@ -14,6 +15,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.npc.AbstractVillager;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -192,13 +195,66 @@ public abstract class AiActionExecutorMixin {
         }
     }
 
-    @Inject(method = "fight", at = @At("TAIL"))
-    private void xx$weaveCultivationCombat(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
-        if (this.enemy == null || !this.enemy.isAlive()) {
+    @Inject(method = "validEnemy", at = @At("RETURN"), cancellable = true)
+    private void xx$applyTacticalEnemyFilter(
+            LivingEntity candidate, ServerPlayer owner, boolean defendMode, CallbackInfoReturnable<Boolean> cir) {
+        if (candidate == null) {
             return;
         }
         try {
-            XiaoxiangCombatBridge.tickCombat(this.companion, level, owner, this.enemy);
+            if (Boolean.TRUE.equals(cir.getReturnValue())) {
+                if (!XiaoxiangCombatTactics.shouldEngageTarget(
+                        this.companion, this.action, candidate, owner, defendMode)) {
+                    cir.setReturnValue(false);
+                }
+            } else if (!defendMode && XiaoxiangCombatTactics.isExplicitHuntAction(this.action)) {
+                // Channel A explicit target hunting: also allow targeting specified neutral mobs/animals for material drops
+                LivingEntity self = this.companion.asEntity();
+                if (candidate.isAlive()
+                        && candidate != self
+                        && candidate != owner
+                        && !(candidate instanceof Player)
+                        && !(candidate instanceof AbstractVillager)
+                        && !(candidate instanceof CompanionAgent)
+                        && !CultivationCompanionGuards.isFriendlyPair(self, candidate)
+                        && self.distanceToSqr(candidate) <= 324.0
+                        && XiaoxiangCombatTactics.shouldEngageTarget(
+                                this.companion, this.action, candidate, owner, false)) {
+                    cir.setReturnValue(true);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(method = "engagePassiveThreat", at = @At("HEAD"), cancellable = true)
+    private void xx$guardPassiveRetaliation(ServerPlayer owner, CallbackInfoReturnable<Boolean> cir) {
+        try {
+            LivingEntity self = this.companion.asEntity();
+            LivingEntity threat = self.getLastHurtByMob();
+            if ((threat == null || !threat.isAlive()) && owner != null) {
+                threat = owner.getLastHurtByMob();
+            }
+            if (!XiaoxiangCombatTactics.shouldEngagePassiveThreat(this.companion, owner, threat)) {
+                cir.setReturnValue(false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(method = "fight", at = @At("HEAD"), cancellable = true)
+    private void xx$handleTacticalFight(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
+        try {
+            if (XiaoxiangCombatTactics.handleFightTick(
+                    this.companion,
+                    this.action,
+                    this.enemy,
+                    level,
+                    owner,
+                    this.actionAge,
+                    () -> this.enemy = null)) {
+                ci.cancel();
+            }
         } catch (Throwable ignored) {
         }
     }

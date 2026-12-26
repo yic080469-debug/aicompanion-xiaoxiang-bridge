@@ -218,6 +218,41 @@ public final class XiaoxiangRuleMatcher {
             }
         }
 
+        // 7H. Combat Stance & Channel-A Targeted Material Hunting
+        if (containsAny(input, List.of(
+                "保守姿态", "保守保命", "别乱打怪", "不要乱打怪", "别主动打怪", "别惹怪", "谨慎点",
+                "defensive stance", "passive stance"))) {
+            return decision(
+                    AiLocale.tr(zh, "明白！已切换为「保守保命」姿态，绝不主动惹野怪，血量低于45%立刻撤退保命！",
+                            "Switching to defensive stance!"),
+                    "xx:stance:defensive",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("均衡护道", "均衡姿态", "正常姿态", "balanced stance"))) {
+            return decision(
+                    AiLocale.tr(zh, "明白！已切换为「均衡护道」姿态，不惹高危强敌，残血自动开盾撤退！",
+                            "Switching to balanced stance!"),
+                    "xx:stance:balanced",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("主动清怪", "主动姿态", "激进姿态", "aggressive stance"))) {
+            return decision(
+                    AiLocale.tr(zh, "好！已切换为「主动清怪」姿态（仍会保留残血保命撤退和强敌风筝）！",
+                            "Switching to aggressive stance!"),
+                    "xx:stance:aggressive",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("去刷", "刷点", "狩猎", "去猎杀", "猎杀", "hunt "))) {
+            String target = extractAfter(input, List.of("去刷", "刷点", "去猎杀", "猎杀", "狩猎", "hunt "));
+            if (!target.isEmpty() && !target.contains("好感")) {
+                return decision(
+                        AiLocale.tr(zh, "好，我这就去狩猎「" + target + "」收集材料（打不过的强敌会先提醒你）！",
+                                "Hunting " + target + " for materials!"),
+                        "xx:hunt:" + target,
+                        errorSummary);
+            }
+        }
+
         // 8. Talisman drawing
         if (containsAny(input, List.of("画符", "绘符", "制符", "符箓", "draw talisman", "craft talisman", "make talisman"))) {
             String preset = detectTalismanPreset(input);

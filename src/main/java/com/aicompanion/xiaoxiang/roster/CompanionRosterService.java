@@ -14,6 +14,7 @@ import com.aicompanion.persona.AiGirlPersonaResolver;
 import com.aicompanion.xiaoxiang.bridge.CompanionStudyService;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
 import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
@@ -123,6 +124,23 @@ public final class CompanionRosterService {
             sendRosterSnapshot(player, false, false, "离线灵侍无法参悟功法秘籍。");
             return;
         }
+        String lowRaw = raw.toLowerCase(Locale.ROOT);
+        if (lowRaw.equals("stance") || lowRaw.equals("xx:stance")
+                || lowRaw.startsWith("stance:") || lowRaw.startsWith("xx:stance:")) {
+            String stanceArg = "";
+            int idx = raw.lastIndexOf(':');
+            if (idx >= 0 && !lowRaw.equals("xx:stance")) {
+                stanceArg = raw.substring(idx + 1).strip();
+            }
+            String key = (slotId != null && !slotId.isBlank()) ? slotId : XiaoxiangCombatTactics.resolveSlotKey(specific);
+            XiaoxiangCombatTactics.CombatStance next = (stanceArg.isEmpty() || "cycle".equalsIgnoreCase(stanceArg))
+                    ? XiaoxiangCombatTactics.cycleStanceForSlot(key)
+                    : XiaoxiangCombatTactics.setStanceForSlot(key, XiaoxiangCombatTactics.CombatStance.parse(stanceArg));
+            String msg = "已将「" + specific.asEntity().getName().getString() + "」战斗姿态切换为：" + next.labelZh();
+            player.sendSystemMessage(Component.literal("[AI战术] " + msg).withStyle(ChatFormatting.AQUA));
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
         if (specific.asEntity().level() != player.serverLevel()) {
             CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
         }
@@ -149,7 +167,9 @@ public final class CompanionRosterService {
             case "xx:pill" -> "服用背包丹药/灵石";
             case "xx:formation:inspect" -> "查看附近阵盘状态";
             case "xx:autobuild" -> "自动补全附近丹炉/器炉";
-            default -> target.startsWith("xx:spell") ? "施放修仙法术" : target;
+            default -> target.startsWith("xx:spell")
+                    ? "施放修仙法术"
+                    : (target.startsWith("xx:hunt:") ? "狩猎刷料：" + target.substring(8) : target);
         };
         String msg = "已令「" + name + "」：" + label;
         player.sendSystemMessage(Component.literal("[AI修仙] " + msg).withStyle(ChatFormatting.GREEN));
@@ -647,6 +667,7 @@ public final class CompanionRosterService {
         String alchemyRank = "未入门";
         String refiningRank = "未入门";
         String sectSummary = "散修";
+        String combatStance = XiaoxiangCombatTactics.getStanceForSlot(slotId).id();
         boolean swordFlying = false;
         boolean canSwordFly = false;
         int techCap = 1;
@@ -780,6 +801,7 @@ public final class CompanionRosterService {
                 alchemyRank,
                 refiningRank,
                 sectSummary,
+                combatStance,
                 swordFlying,
                 canSwordFly,
                 techCap,

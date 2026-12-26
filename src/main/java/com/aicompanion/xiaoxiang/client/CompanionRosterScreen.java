@@ -582,19 +582,36 @@ public final class CompanionRosterScreen extends Screen {
             this.addRenderableWidget(nextS);
         }
 
-        // Footer bar (4 buttons including backpack shortcut)
-        Button bagBtn = addRowButton(Component.literal("打开背包放书/药"), footerY, 0, 4, b ->
+        // Footer bar (5 buttons including backpack & combat stance toggle)
+        Button bagBtn = addRowButton(Component.literal("打开背包"), footerY, 0, 5, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
         bagBtn.active = online;
-        Button autoEqBtn = addRowButton(Component.literal("自动穿最优装备").withStyle(ChatFormatting.GREEN), footerY, 1, 4, b ->
+        Button autoEqBtn = addRowButton(Component.literal("自动穿装").withStyle(ChatFormatting.GREEN), footerY, 1, 5, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "AUTO_EQUIP_BEST")));
         autoEqBtn.active = online;
-        addRowButton(Component.literal("刷新修仙状态"), footerY, 2, 4, b ->
+
+        Component stanceLabel = formatStanceButtonLabel(entry.combatStance());
+        Button stanceBtn = addRowButton(stanceLabel, footerY, 2, 5, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "stance:cycle")));
+        stanceBtn.active = online;
+
+        addRowButton(Component.literal("刷新状态"), footerY, 3, 5, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster()));
-        addRowButton(Component.literal("返回人员列表"), footerY, 3, 4, b -> {
+        addRowButton(Component.literal("返回列表"), footerY, 4, 5, b -> {
             this.mode = Mode.LIST;
             this.rebuildWidgets();
         });
+    }
+
+    private static Component formatStanceButtonLabel(String stanceId) {
+        String s = stanceId == null ? "" : stanceId.toUpperCase(Locale.ROOT);
+        if ("DEFENSIVE".equals(s)) {
+            return Component.literal("姿态:保守").withStyle(ChatFormatting.GREEN);
+        }
+        if ("AGGRESSIVE".equals(s)) {
+            return Component.literal("姿态:主动").withStyle(ChatFormatting.RED);
+        }
+        return Component.literal("姿态:均衡").withStyle(ChatFormatting.AQUA);
     }
 
     private static int computeMaxTechRows(int techStartY, int footerY) {
@@ -1010,7 +1027,10 @@ public final class CompanionRosterScreen extends Screen {
         int eqBarY = this.top + 56;
         graphics.fill(this.left, eqBarY, this.right, eqBarY + 13, 0xCC182032);
         String sectText = (e.sectSummary() == null || e.sectSummary().isBlank()) ? "散修" : e.sectSummary();
-        String eqLine = String.format(Locale.ROOT, "宗门:%s  |  装备:%s  |  主灵气:%s(%.1f/s)",
+        String stanceText = "DEFENSIVE".equalsIgnoreCase(e.combatStance()) ? "保守保命"
+                : ("AGGRESSIVE".equalsIgnoreCase(e.combatStance()) ? "主动清怪" : "均衡护道");
+        String eqLine = String.format(Locale.ROOT, "姿态:%s | 宗门:%s | 装备:%s | 灵气:%s(%.1f/s)",
+                stanceText,
                 sectText,
                 e.equipmentSummary().isBlank() ? "暂无" : e.equipmentSummary(),
                 e.dominantQiElement().isBlank() ? "纯灵" : e.dominantQiElement(),

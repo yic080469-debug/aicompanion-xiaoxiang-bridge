@@ -163,6 +163,8 @@ public final class XiaoxiangActionHandler {
             case "sect_task", "secttask", "task", "board" -> XiaoxiangFarmAndSectService.handleSectTask(companion, arg, actionAge, level, owner, finish);
             case "fly", "swordflight", "flight" -> XiaoxiangFlightAndSwordService.handleFly(companion, arg, level, owner, finish);
             case "sword", "natalsword" -> XiaoxiangFlightAndSwordService.handleNatalSword(companion, arg, level, owner, finish);
+            case "hunt" -> handleHunt(companion, arg, owner, finish);
+            case "stance" -> handleStance(companion, arg, owner, finish);
             case "craft" -> {
                 if (!XiaoxiangSmartCraftService.trySmartCraft(companion, level, owner, arg, 1, false, finish)) {
                     say(companion, AiLocale.tr(companion.prefersChinese(), "配方表里没找到「" + arg + "」的合成配方～", "No crafting recipe found for " + arg), 140);
@@ -251,8 +253,17 @@ public final class XiaoxiangActionHandler {
                 }
                 data.setMeditating(false);
                 CapabilityEvents.syncToClient(aiPlayer);
-                say(companion, AiLocale.tr(zh, "附近有敌袭，我先起身迎敌！", "Hostile nearby! Ending meditation to defend!"), 120);
-                companion.interruptWith(AiActionCommand.of(AiActionCommand.ActionType.DEFEND_PLAYER));
+                Monster threat = nearbyThreats.get(0);
+                if (XiaoxiangCombatTactics.shouldDefendMeditationThreat(aiPlayer, level, owner, threat)) {
+                    say(companion, AiLocale.tr(zh, "附近有敌袭，我先起身迎敌！", "Hostile nearby! Ending meditation to defend!"), 120);
+                    companion.interruptWith(AiActionCommand.of(AiActionCommand.ActionType.DEFEND_PLAYER));
+                } else {
+                    XiaoxiangCombatBridge.triggerDefensiveShields(aiPlayer, true);
+                    say(companion, AiLocale.tr(zh,
+                            "打坐时感应到强敌「" + threat.getName().getString() + "」逼近，我先收功向你靠拢避险！",
+                            "Strong threat nearby! Retreating toward you!"), 140);
+                    companion.interruptWith(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
+                }
                 return;
             }
         }
@@ -1332,6 +1343,44 @@ public final class XiaoxiangActionHandler {
             for (String line : lines) {
                 owner.sendSystemMessage(net.minecraft.network.chat.Component.literal("[" + companion.asEntity().getName().getString() + "] " + line));
             }
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    private static void handleHunt(
+            CompanionAgent companion, String arg, ServerPlayer owner, Runnable finish) {
+        String target = arg == null ? "" : arg.strip();
+        if (target.isEmpty()) {
+            say(companion, "请告诉我需要狩猎或刷材料的怪物名字（例如 /xxai hunt 蜘蛛）。", 130);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        say(companion, "收到！我这就去狩猎「" + target + "」收集材料（若遇到单挑必死的强敌会先提醒你）！", 140);
+        companion.setTaskStatusText("狩猎刷料：" + target);
+        companion.assign(AiActionCommand.target(AiActionCommand.ActionType.ATTACK_HOSTILE, target));
+    }
+
+    private static void handleStance(
+            CompanionAgent companion, String arg, ServerPlayer owner, Runnable finish) {
+        String slotKey = XiaoxiangCombatTactics.resolveSlotKey(companion);
+        XiaoxiangCombatTactics.CombatStance next = (arg == null || arg.isBlank() || "cycle".equalsIgnoreCase(arg))
+                ? XiaoxiangCombatTactics.cycleStanceForSlot(slotKey)
+                : XiaoxiangCombatTactics.setStanceForSlot(slotKey, XiaoxiangCombatTactics.CombatStance.parse(arg));
+        String msg = "战斗姿态已切换为「" + next.labelZh() + "」"
+                + switch (next) {
+                    case DEFENSIVE -> "（不主动惹野怪，45% 血即撤退保命）";
+                    case BALANCED -> "（不惹高危强敌，35% 血撤退，指定刷料放行）";
+                    case AGGRESSIVE -> "（积极清怪，28% 血撤退，强敌自动法术风筝）";
+                };
+        say(companion, msg, 150);
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        if (notifyOwner != null) {
+            notifyOwner.sendSystemMessage(Component.literal(
+                    "[AI战术] 「" + companion.asEntity().getName().getString() + "」" + msg)
+                    .withStyle(ChatFormatting.AQUA));
         }
         companion.setTaskStatusText("");
         finish.run();

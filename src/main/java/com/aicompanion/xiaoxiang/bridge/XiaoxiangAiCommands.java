@@ -174,6 +174,15 @@ public final class XiaoxiangAiCommands {
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:fly:stop")))
                         .then(Commands.literal("sword")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sword")))
+                        .then(Commands.literal("hunt")
+                                .then(Commands.argument("target", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:hunt:" + StringArgumentType.getString(ctx, "target").strip()))))
+                        .then(Commands.literal("stance")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:stance:cycle"))
+                                .then(Commands.argument("mode", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:stance:" + StringArgumentType.getString(ctx, "mode").strip()))))
                         .then(Commands.literal("purgebarriers")
                                 .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), 64))
                                 .then(Commands.argument("radius", IntegerArgumentType.integer(4, 256))

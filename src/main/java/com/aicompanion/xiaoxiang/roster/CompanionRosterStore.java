@@ -33,13 +33,19 @@ public final class CompanionRosterStore {
     public static final class SlotOverride {
         public String customName = "";
         public String personaId = "";
+        public String combatStance = "";
 
         public SlotOverride() {
         }
 
         public SlotOverride(String customName, String personaId) {
+            this(customName, personaId, "");
+        }
+
+        public SlotOverride(String customName, String personaId, String combatStance) {
             this.customName = cleanName(customName);
             this.personaId = cleanPersona(personaId);
+            this.combatStance = cleanStance(combatStance);
         }
     }
 
@@ -78,7 +84,8 @@ public final class CompanionRosterStore {
                     if (e.getKey() == null || e.getKey().isBlank() || e.getValue() == null) {
                         continue;
                     }
-                    OVERRIDES.put(e.getKey().strip(), new SlotOverride(e.getValue().customName, e.getValue().personaId));
+                    OVERRIDES.put(e.getKey().strip(),
+                            new SlotOverride(e.getValue().customName, e.getValue().personaId, e.getValue().combatStance));
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -120,17 +127,44 @@ public final class CompanionRosterStore {
         return p.isCore3d() && p.id().equalsIgnoreCase(ov.personaId) ? p : null;
     }
 
+    public static String getCombatStance(String slotId) {
+        if (slotId == null || slotId.isBlank()) {
+            return "";
+        }
+        SlotOverride ov = OVERRIDES.get(slotId.strip());
+        return ov == null || ov.combatStance == null ? "" : ov.combatStance;
+    }
+
+    public static synchronized void setCombatStance(String slotId, String stanceId) {
+        if (slotId == null || slotId.isBlank()) {
+            return;
+        }
+        String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        String name = existing != null ? existing.customName : "";
+        String persona = existing != null ? existing.personaId : "";
+        String stance = cleanStance(stanceId);
+        if (name.isEmpty() && persona.isEmpty() && stance.isEmpty()) {
+            OVERRIDES.remove(key);
+        } else {
+            OVERRIDES.put(key, new SlotOverride(name, persona, stance));
+        }
+        save();
+    }
+
     public static synchronized void setOverride(String slotId, String customName, String personaId) {
         if (slotId == null || slotId.isBlank()) {
             return;
         }
         String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        String stance = existing != null ? existing.combatStance : "";
         String name = cleanName(customName);
         String persona = cleanPersona(personaId);
-        if (name.isEmpty() && persona.isEmpty()) {
+        if (name.isEmpty() && persona.isEmpty() && stance.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
-            OVERRIDES.put(key, new SlotOverride(name, persona));
+            OVERRIDES.put(key, new SlotOverride(name, persona, stance));
         }
         save();
     }
@@ -171,5 +205,13 @@ public final class CompanionRosterStore {
         }
         AiGirlPersona p = AiGirlPersona.byId(raw.strip());
         return p.isCore3d() && p.id().equalsIgnoreCase(raw.strip()) ? p.id() : "";
+    }
+
+    private static String cleanStance(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String s = raw.strip().toUpperCase(java.util.Locale.ROOT);
+        return ("DEFENSIVE".equals(s) || "BALANCED".equals(s) || "AGGRESSIVE".equals(s)) ? s : "";
     }
 }
