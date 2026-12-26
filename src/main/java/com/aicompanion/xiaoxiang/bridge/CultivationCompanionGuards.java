@@ -9,6 +9,7 @@ import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.entity.ModEntities;
 import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.xiaoxiang.AiCompanionXiaoxiangMod;
+import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.FoundationDao;
@@ -557,6 +558,10 @@ public final class CultivationCompanionGuards {
         if (event.getEntity() instanceof ServerPlayer human
                 && !(human instanceof AiPlayerEntity)
                 && human.getServer() != null) {
+            if (isRestrictedDuelDimension(event.getTo())) {
+                PENDING_DIM_PULL_TICK.remove(human.getUUID());
+                return;
+            }
             PENDING_DIM_PULL_TICK.put(human.getUUID(), human.getServer().getTickCount() + DIM_PULL_SETTLE_TICKS);
         }
     }
@@ -807,7 +812,13 @@ public final class CultivationCompanionGuards {
             }
             boolean missingAny = false;
             for (LlmApiProfile profile : usable) {
-                if (profile != null && !liveSlots.contains(profile.id)) {
+                if (profile == null) {
+                    continue;
+                }
+                if ("api-1".equals(profile.id) && CompanionRosterStore.isPrimarySleeping()) {
+                    continue;
+                }
+                if (!liveSlots.contains(profile.id)) {
                     missingAny = true;
                     break;
                 }
@@ -864,6 +875,19 @@ public final class CultivationCompanionGuards {
         return ok;
     }
 
+    private static boolean isRestrictedDuelDimension(ResourceKey<Level> dim) {
+        if (dim == null || dim.location() == null) {
+            return false;
+        }
+        String path = dim.location().getPath().toLowerCase(java.util.Locale.ROOT);
+        return path.equals("heaven_ladder")
+                || path.equals("sect_arena")
+                || path.equals("tournament_realm")
+                || path.equals("battle_history")
+                || path.contains("arena")
+                || path.contains("tournament");
+    }
+
     private static boolean isReadyHumanOwner(ServerPlayer player) {
         return player != null
                 && !(player instanceof AiPlayerEntity)
@@ -875,6 +899,9 @@ public final class CultivationCompanionGuards {
     private static void pullCrossDimensionCompanions(MinecraftServer server, ServerPlayer owner, int nowTick, boolean force) {
         ServerLevel targetLevel = owner.serverLevel();
         ResourceKey<Level> targetDim = targetLevel.dimension();
+        if (isRestrictedDuelDimension(targetDim)) {
+            return;
+        }
         List<CompanionAgent> owned = findAllOwnedCompanions(server, owner.getUUID());
         if (owned.isEmpty()) {
             return;

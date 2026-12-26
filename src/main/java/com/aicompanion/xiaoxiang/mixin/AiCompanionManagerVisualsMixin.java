@@ -61,17 +61,29 @@ public abstract class AiCompanionManagerVisualsMixin {
                     value = "INVOKE",
                     target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
     private List<LlmApiProfile> xx$filterPrimarySleepInProbe(AiCompanionConfig config) {
-        List<LlmApiProfile> list = xx$filterSleepingPrimary(config);
-        if (list.isEmpty()) {
-            return list;
+        return xx$filterActiveApiProfiles(config);
+    }
+
+    @Redirect(
+            method = "syncStatus",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
+    private List<LlmApiProfile> xx$filterApiHealthInSyncStatus(AiCompanionConfig config) {
+        return xx$filterActiveApiProfiles(config);
+    }
+
+    @Inject(method = "warnFallbackIfDue", at = @At("HEAD"), cancellable = true)
+    private void xx$suppressWarningForLocalOnlySlot(
+            @Coerce Object world,
+            ServerPlayer owner,
+            String slotId,
+            String companionName,
+            String detail,
+            CallbackInfo ci) {
+        if (slotId != null && CompanionRosterStore.isApiDisabled(slotId)) {
+            ci.cancel();
         }
-        List<LlmApiProfile> probeList = new ArrayList<>(list.size());
-        for (LlmApiProfile profile : list) {
-            if (profile != null && !CompanionRosterStore.isApiDisabled(profile.id)) {
-                probeList.add(profile);
-            }
-        }
-        return probeList;
     }
 
     @Redirect(
@@ -93,6 +105,21 @@ public abstract class AiCompanionManagerVisualsMixin {
             }
         }
         return single;
+    }
+
+    @Unique
+    private static List<LlmApiProfile> xx$filterActiveApiProfiles(AiCompanionConfig config) {
+        List<LlmApiProfile> list = xx$filterSleepingPrimary(config);
+        if (list.isEmpty()) {
+            return list;
+        }
+        List<LlmApiProfile> filtered = new ArrayList<>(list.size());
+        for (LlmApiProfile profile : list) {
+            if (profile != null && !CompanionRosterStore.isApiDisabled(profile.id)) {
+                filtered.add(profile);
+            }
+        }
+        return filtered;
     }
 
     @Unique
