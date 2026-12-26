@@ -7,38 +7,45 @@ A Minecraft **1.20.1 (Forge 47.x)** bridge mod connecting **AI Companion** (LLM 
 ## Features
 
 ### 1. Cultivation World Integration
-- **Cultivation Perception (`XiaoxiangSensoryBridge`)**: Feeds the AI companion's & player's realm, cultivation progress, qi, spirit root, alchemy rank, learned active spells, nearby cultivation facilities (alchemy/refining furnaces, formation plates, talisman tables, spirit veins), inventory supplies, and non-overworld dimension hints into the LLM sensory snapshot.
-- **Cultivation Action Execution (`XiaoxiangActionHandler`)**:
-  - `xx:meditate` / `xx:meditate:stop` — Meditate to absorb qi and gain cultivation progress.
-  - `xx:breakthrough` — Attempt realm breakthrough when progress is full.
+- **Ambient Qi Density, Cushion Meditation & Tribulation Care (`XiaoxiangActionHandler`, `CushionMountGuardMixin`)**:
+  - `xx:meditate` / `xx:meditate:stop` — Evaluates live ambient spirit Qi (`NaturalQiSpawner.localReading`), finds (or places from bag) the highest-Qi unoccupied `CushionBlock` (蒲团), mounts a real `SeatEntity` for full native meditation bonuses (`+10` attract range & `+10` efficiency), and cleanly dismounts on stop/combat/teleport.
+  - `xx:breakthrough` — Prefers sitting on an unoccupied cushion, auto-consumes matching breakthrough pills from inventory when needed, reports missing requirements, and stays anchored with automatic bastion-shield activation & healing care throughout heavenly tribulation waves.
+  - `xx:study` — Automatically equips starter technique (`BASIC_MIND`) and studies `TechniqueBookItem`, `SpellBookItem`, `CustomSpellBookItem`, `RefiningBlueprintItem`, and `RuneInsightItem` from the companion's backpack.
   - `xx:refine` / `xx:refine:<pill>` / `xx:refine:collect` — Collect pills, supply spirit stones, load ingredients, and start alchemy refining.
   - `xx:talisman` / `xx:talisman:<type>` — Replenish paper/cinnabar and craft talismans at a Talisman Table.
   - `xx:formation:<inspect|on|off|supply|bind|setup>` — Manage formation plates and flags while always assigning the human teammate as owner.
   - `xx:pill` / `xx:pill:<name>` — Consume healing, qi, or cultivation pills / spirit stones.
   - `xx:spell` / `xx:spell:<name>` — Cast learned active cultivation spells (plus automatic spell/pill weaving in combat via `XiaoxiangCombatBridge`).
   - `xx:autobuild` — Auto-complete nearby alchemy or refining furnace structures from bag materials.
-  - `xx:inspect` — Report cultivation stats and nearby facilities.
+  - `xx:inspect` — Report cultivation stats, ambient Qi density, and nearby facilities.
+- **Cultivation Perception (`XiaoxiangSensoryBridge`)**: Feeds realm, progress, qi, spirit root, ambient Qi density (`orbs/s` + dominant element), absorption efficiency multiplier, cushion/tribulation status, alchemy rank, learned active spells, nearby cultivation facilities, inventory supplies, and non-overworld dimension hints into the LLM sensory snapshot.
 - **Offline Rule Matching (`XiaoxiangRuleMatcher`)**: Natural Chinese/English chat instructions work even in offline mode.
 
-### 2. Cross-Dimension Follow & Roster Management UI
-- **Automatic Cross-Dimension Following (`CultivationCompanionGuards`)**: Automatically pulls owned AI companions across cultivation dimensions (e.g., `difu`, sect realms, secret realms, nether, end, overworld) after dimension transitions or cross-dimension respawns, with safe landing fallback and cooldown protection.
-- **Direct Teleport-to-Me & Roster Manager (`CompanionRosterScreen`)**:
-  - Added quick toolbar inside AI Companion's dialog screen (`到我身边` / `人员管理` / `打坐修炼` / `打开背包`) plus a Pause menu shortcut (`伙伴人员管理`).
-  - View all configured companions (up to 12 slots): status, 3D persona skin, cultivation realm, HP, active task, distance/dimension.
-  - 1-click **Teleport to Me** (per companion or all at once, cross-dimension supported).
-  - 1-click **Add New Companion**: reuse your primary API slot (no need to re-enter API keys) or configure a custom API, choose any of the 12 core 3D anime skins, set a custom name, and pick a role/personality preset.
-  - Edit name/skin/prompt, sleep/wake extra companions (preserving inventory & cultivation data), open chat/backpack, or remove slots.
+### 2. Interactive Equipment, Cultivation Panel & Roster UI
+- **Drag-and-Drop Companion Equipment Screen (`CompanionEquipmentMenu` / `CompanionEquipmentScreen`)**:
+  - Live Minecraft container menu to inspect and swap BOTH **6 vanilla slots** (Helmet, Chestplate, Leggings, Boots, Mainhand, Offhand) AND **14 Xiaoxiang Cultivation equipment slots** (4 Treasures, 8 Accessories/Tokens, 1 Natal Treasure, 1 Storage Bag) directly with your own inventory, with Shift-click routing, unlock-state indicators, tooltips, and 1-click **Auto-Equip Best**.
+- **Cultivation & Technique Loadout Panel (`CompanionRosterScreen`)**:
+  - Visual realm progress & Qi bars, live ambient Qi density & cushion/tribulation status, equipment summary, 8 one-click cultivation buttons, paginated technique manager (left-click to equip/promote to main technique, Shift+click to unequip), and clickable spell casting.
+- **Direct Teleport, Revive & Roster Manager (`CompanionRosterScreen`, `AiDialogScreenMixin`)**:
+  - Quick toolbar inside AI Companion's `F6` dialog screen (`到我身边` / `查看装备` / `修仙面板` / `人员管理` / `打开背包`) plus Pause menu shortcut (`伙伴人员管理`).
+  - Manage up to 12 companions: 1-click **Add New Companion** (reusing primary API or custom API, 12 core 3D anime skins, custom names, role presets), 1-click **Teleport / Revive**, sleep/wake, edit, and remove.
 
-### 3. Modpack Conflict Guards
-- **Origin & StarterKit Guards**: Automatically initializes `AiPlayerEntity` cultivation identity/spirit root, strips reincarnation fate plates, and clears invulnerability locks.
-- **PlayerRevive Compatibility (`PlayerReviveGuardMixin`)**: Prevents simulated `AiPlayerEntity` companions from getting stuck in bleeding-out revive states (conditionally loaded only when `PlayerRevive` is present).
-- **Formation Passage (`FormationPassageMixin`)**: Allows owned AI companions to pass through their owner's sect protection dome barriers.
-- **HUD Overlap Offset (`HudOverlayOffsetMixin`)**: Repositions the AI Companion tracker HUD to avoid colliding with top-right minimaps (e.g. Xaero's Minimap).
+### 3. Survival, Revive & Modpack Conflict Guards
+- **Permanent-Death Fix & Guardian Rescue (`AiPlayerReviveMixin`, `CultivationCompanionGuards`)**:
+  - Sanitizes `Health` and `DeathTime` on `AiPlayerEntity` NBT load/save so `playerdata/<uuid>.dat` is never poisoned with `Health = 0.0`, automatically reviving previously dead companions on world load.
+  - Intercepts lethal blows with a cultivation guardian-talisman rescue (full HP, brief invulnerability/resistance, safe recall beside owner, preserving inventory & cultivation; cleanly interrupts active tribulations if overwhelmed).
+- **Bidirectional Friendly-Fire Immunity**: Owner, AI companions, and sibling AI companions cannot accidentally damage each other via melee, spells, projectiles, or explosions.
+- **Cross-Dimension Follow & Difu/Soul-State Guards (`SoulStateGuardMixin`, `DifuTransferGuardMixin`)**: Prevents difu/soul-state recall loops and automatically pulls owned AI companions across cultivation dimensions.
+- **Origin, StarterKit, PlayerRevive & Formation Guards**: Automatically initializes cultivation identity/spirit root, prevents `PlayerRevive` bleeding locks (`PlayerReviveGuardMixin`), allows passing owner's sect protection domes (`FormationPassageMixin`), and offsets HUD overlays to avoid colliding with minimaps and custom health/XP bars (`HudOverlayOffsetMixin`).
 
 ## Commands
 - `/xxai roster` or `/xxai ui` — Open the Companion Roster Management screen.
-- `/xxai tp` or `/xxai recall` — Teleport all active companions directly to your side.
-- `/xxai tp <name>` — Teleport a specific companion by name to your side.
+- `/xxai cult` — Open the Cultivation & Technique Loadout panel directly.
+- `/xxai equip [name]` — Open the live drag-and-drop Companion Equipment & Cultivation Gear screen.
+- `/xxai qi` — Inspect local ambient spirit Qi density, nearby cushions, and companions' Qi absorption efficiency.
+- `/xxai revive` — Purge any dead companion state, revive all enabled companions at full HP, and recall them to your side.
+- `/xxai tp [name]` or `/xxai recall` — Teleport active companions directly to your side.
+- `/xxai study` — Trigger immediate studying of cultivation manuals/scrolls in companions' backpacks.
 - `/xxai status` — Show cultivation stats and dimension of all owned companions.
 - `/xxai cmd <action>` — Dispatch a `xx:*` cultivation action directly.
 - `/xxai purgebarriers [radius]` — Audit and clean up orphaned formation dome barriers near you.
