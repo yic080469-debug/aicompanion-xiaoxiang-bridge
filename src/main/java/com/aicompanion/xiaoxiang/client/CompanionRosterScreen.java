@@ -228,7 +228,7 @@ public final class CompanionRosterScreen extends Screen {
     private void addCardButtons(
             S2CRosterSnapshotPacket.RosterEntry entry, int cardY, boolean editable, int totalCount) {
         boolean isMaid = entry.slotId().startsWith("maid:");
-        boolean showToggle = editable && !isMaid && !entry.isPrimary();
+        boolean showToggle = editable && !isMaid;
         boolean showEdit = editable && !isMaid;
         boolean showDelete = editable && (!entry.isPrimary() || totalCount > 1);
 

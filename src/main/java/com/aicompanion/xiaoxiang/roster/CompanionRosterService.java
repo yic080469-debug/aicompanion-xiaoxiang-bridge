@@ -6,6 +6,7 @@ import com.aicompanion.config.LlmApiProfile;
 import com.aicompanion.config.LlmProtocol;
 import com.aicompanion.config.LlmProviderPreset;
 import com.aicompanion.entity.AiCompanionEntity;
+import com.aicompanion.entity.AiCompanionManager;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
@@ -30,6 +31,8 @@ import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
 import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import com.xiaoxiang.cultivation.event.SwordFlightHandler;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -212,7 +216,9 @@ public final class CompanionRosterService {
             }
 
             String msg = "api-1".equals(slotId)
-                    ? "主伙伴未能召唤，请检查 API 配置是否有效或尝试 /xxai revive。"
+                    ? (CompanionRosterStore.isPrimarySleeping()
+                            ? "主伙伴当前处于休眠状态，请先点击「启用」唤醒后再召唤。"
+                            : "主伙伴未能召唤，请检查 API 配置是否有效或尝试 /xxai revive。")
                     : "该槽位伙伴已休眠或 API 未就绪，请先点击「启用」后再复活/召唤。";
             player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
             sendRosterSnapshot(player, false, msg);
@@ -306,19 +312,15 @@ public final class CompanionRosterService {
             return;
         }
 
-        CompanionRosterStore.setOverride(newSlotId, customName, chosenPersona.id());
+        String freshIdentity = allocateFreshIdentitySlotId(player.getServer(), player.getUUID(), newSlotId, config);
+        CompanionRosterStore.setOverrideWithIdentity(newSlotId, customName, chosenPersona.id(), freshIdentity);
         config.enabled = true;
         config.autoSpawnCompanion = true;
         config.extraApiProfiles.add(next);
         AiCompanionMod.manager().handleSaveConfig(player, config, false);
 
         // Ensure newly spawned companion is initialized & standing right beside owner
-        for (CompanionAgent agent : CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID())) {
-            if (newSlotId.equals(agent.apiSlotId()) && agent instanceof AiPlayerEntity ap) {
-                CultivationCompanionGuards.ensureOriginInitialized(ap);
-                break;
-            }
-        }
+        initializeCompanionForSlot(player.getServer(), player.getUUID(), newSlotId);
 
         String finalName = customName.isBlank() ? chosenPersona.defaultNameZh() : customName;
         String msg = "已新增伙伴「" + finalName + "」（" + chosenPersona.defaultNameZh() + "），已召唤至你身边！";
@@ -377,20 +379,41 @@ public final class CompanionRosterService {
             sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可切换伙伴状态。");
             return;
         }
-        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        MinecraftServer server = player.getServer();
+        AiCompanionConfig config = loadWorldConfig(server);
         if ("api-1".equals(slotId)) {
-            sendRosterSnapshot(player, false, "主槽位始终随系统开启；如需替换主伙伴，请先新增其他伙伴或前往 API 设置。");
+            boolean nowSleeping = !CompanionRosterStore.isPrimarySleeping();
+            CompanionRosterStore.setPrimarySleeping(nowSleeping);
+            if (nowSleeping) {
+                dismissOwnedSlot(server, player.getUUID(), "api-1");
+            }
+            AiCompanionMod.manager().handleSaveConfig(player, config, false);
+            if (!nowSleeping) {
+                initializeCompanionForSlot(server, player.getUUID(), "api-1");
+            }
+            String name = resolveDisplayName(config.primaryApiProfile(), true);
+            String msg = nowSleeping
+                    ? "已让主伙伴「" + name + "」进入休眠（修为、功法与背包已保存）。"
+                    : "已唤醒主伙伴「" + name + "」，正在赶来你身边！";
+            player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.AQUA));
+            sendRosterSnapshot(player, false, msg);
             return;
         }
         for (LlmApiProfile extra : config.extraApiProfiles) {
             if (extra != null && slotId.equals(extra.id)) {
                 extra.enabled = !extra.enabled;
                 boolean nowEnabled = extra.enabled;
+                if (!nowEnabled) {
+                    dismissOwnedSlot(server, player.getUUID(), slotId);
+                }
                 AiCompanionMod.manager().handleSaveConfig(player, config, false);
+                if (nowEnabled) {
+                    initializeCompanionForSlot(server, player.getUUID(), slotId);
+                }
                 String name = resolveDisplayName(extra, true);
                 String msg = nowEnabled
                         ? "已唤醒伙伴「" + name + "」，正在赶来你身边！"
-                        : "已让伙伴「" + name + "」进入休眠（背包与修为已保存）。";
+                        : "已让伙伴「" + name + "」进入休眠（修为、功法与背包已保存）。";
                 player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.AQUA));
                 sendRosterSnapshot(player, false, msg);
                 return;
@@ -404,7 +427,8 @@ public final class CompanionRosterService {
             sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可移除伙伴。");
             return;
         }
-        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        MinecraftServer server = player.getServer();
+        AiCompanionConfig config = loadWorldConfig(server);
         if (slotId != null && slotId.startsWith("maid:")) {
             String maidId = slotId.substring("maid:".length());
             List<String> maids = new ArrayList<>();
@@ -424,10 +448,18 @@ public final class CompanionRosterService {
 
         if ("api-1".equals(slotId)) {
             if (config.extraApiProfiles.isEmpty()) {
-                sendRosterSnapshot(player, false, "无法删除唯一的主 API 槽位；如需修改请点「编辑」或前往 API 设置。");
+                sendRosterSnapshot(player, false, "无法删除唯一的主 API 槽位；如需暂时下线请点「休眠」，或点「编辑」修改。");
                 return;
             }
+            String removedName = resolveDisplayName(config.primaryApiProfile(), true);
             LlmApiProfile promoted = config.extraApiProfiles.remove(0);
+            String promotedName = resolveDisplayName(promoted, true);
+
+            // Flush & unload BOTH live entities first so the removed primary is gone and the promoted
+            // companion's latest playerdata (cultivation/inventory/spells) is persisted before respawning as api-1.
+            dismissOwnedSlot(server, player.getUUID(), "api-1");
+            dismissOwnedSlot(server, player.getUUID(), promoted.id);
+
             config.llmPreset = promoted.preset;
             config.llmProtocol = promoted.protocol;
             config.llmBaseUrl = promoted.baseUrl;
@@ -439,9 +471,14 @@ public final class CompanionRosterService {
             if (promoted.systemPrompt != null && !promoted.systemPrompt.isBlank()) {
                 config.systemPrompt = promoted.systemPrompt;
             }
-            CompanionRosterStore.moveOverride(promoted.id, "api-1");
+            CompanionRosterStore.moveOverrideForPromotion(promoted.id, "api-1", !promoted.enabled);
             AiCompanionMod.manager().handleSaveConfig(player, config, false);
-            sendRosterSnapshot(player, false, "已移除原主伙伴，并由下一位伙伴接任主槽位。");
+            if (!CompanionRosterStore.isPrimarySleeping()) {
+                initializeCompanionForSlot(server, player.getUUID(), "api-1");
+            }
+            String msg = "已移除「" + removedName + "」，并由「" + promotedName + "」带着原有修为与背包接任主槽位！";
+            player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
+            sendRosterSnapshot(player, false, msg);
             return;
         }
 
@@ -449,6 +486,7 @@ public final class CompanionRosterService {
             LlmApiProfile extra = config.extraApiProfiles.get(i);
             if (extra != null && slotId.equals(extra.id)) {
                 String name = resolveDisplayName(extra, true);
+                dismissOwnedSlot(server, player.getUUID(), slotId);
                 config.extraApiProfiles.remove(i);
                 CompanionRosterStore.removeOverride(slotId);
                 AiCompanionMod.manager().handleSaveConfig(player, config, false);
@@ -578,11 +616,14 @@ public final class CompanionRosterService {
                         : (!customName.isBlank() ? customName : resolvedPersona.defaultNameZh());
                 String prompt = isPrimary ? safe(config.systemPrompt) : safe(profile.systemPrompt);
 
+                boolean effectiveEnabled = isPrimary ? !CompanionRosterStore.isPrimarySleeping() : profile.enabled;
+                boolean effectiveUsable = isPrimary ? (profile.isUsable() && effectiveEnabled) : profile.isUsable();
+
                 entries.add(buildEntry(
                         profile.id,
                         isPrimary,
-                        profile.enabled,
-                        profile.isUsable(),
+                        effectiveEnabled,
+                        effectiveUsable,
                         live,
                         player,
                         displayName,
@@ -871,6 +912,77 @@ public final class CompanionRosterService {
             n++;
         }
         return "api-" + n;
+    }
+
+    private static String allocateFreshIdentitySlotId(
+            MinecraftServer server, UUID ownerUuid, String preferredSlotId, AiCompanionConfig config) {
+        Set<String> activeIdentities = new HashSet<>();
+        if (config != null) {
+            for (LlmApiProfile p : config.allApiProfiles()) {
+                if (p != null && p.id != null && !p.id.isBlank()) {
+                    activeIdentities.add(CompanionRosterStore.resolveIdentitySlotId(p.id));
+                }
+            }
+        }
+        Path playerdataDir = server == null
+                ? null
+                : server.getWorldPath(LevelResource.ROOT).resolve("playerdata");
+
+        if (isIdentityAvailable(preferredSlotId, activeIdentities, playerdataDir, ownerUuid)) {
+            return preferredSlotId;
+        }
+        for (int n = 2; n <= 999; n++) {
+            String candidate = "api-" + n;
+            if (isIdentityAvailable(candidate, activeIdentities, playerdataDir, ownerUuid)) {
+                return candidate;
+            }
+        }
+        return "char-" + Long.toString(System.currentTimeMillis(), 36);
+    }
+
+    private static boolean isIdentityAvailable(
+            String candidate, Set<String> activeIdentities, Path playerdataDir, UUID ownerUuid) {
+        if (candidate == null || candidate.isBlank()) {
+            return false;
+        }
+        if (activeIdentities.contains(candidate) || CompanionRosterStore.isIdentitySlotInUse(candidate)) {
+            return false;
+        }
+        if (playerdataDir == null || ownerUuid == null) {
+            return true;
+        }
+        UUID rawUuid = CompanionRosterStore.withoutIdentityRemap(
+                () -> AiCompanionManager.deterministicPlayerUuid(ownerUuid, candidate));
+        Path datFile = playerdataDir.resolve(rawUuid.toString() + ".dat");
+        return !Files.exists(datFile);
+    }
+
+    private static void dismissOwnedSlot(MinecraftServer server, UUID ownerUuid, String slotId) {
+        if (server == null || ownerUuid == null || slotId == null || slotId.isBlank()) {
+            return;
+        }
+        for (CompanionAgent agent : CultivationCompanionGuards.findAllOwnedCompanions(server, ownerUuid)) {
+            if (agent != null && slotId.equals(agent.apiSlotId())) {
+                LivingEntity actor = agent.asEntity();
+                if (actor != null && actor.isPassenger()) {
+                    actor.stopRiding();
+                }
+                agent.dismissAgent(server);
+            }
+        }
+    }
+
+    private static void initializeCompanionForSlot(MinecraftServer server, UUID ownerUuid, String slotId) {
+        if (server == null || ownerUuid == null || slotId == null || slotId.isBlank()) {
+            return;
+        }
+        for (CompanionAgent agent : CultivationCompanionGuards.findAllOwnedCompanions(server, ownerUuid)) {
+            if (slotId.equals(agent.apiSlotId()) && agent instanceof AiPlayerEntity ap) {
+                CultivationCompanionGuards.sanitizeRevivedAiPlayer(ap, "roster-wake");
+                CultivationCompanionGuards.ensureOriginInitialized(ap);
+                break;
+            }
+        }
     }
 
     private static AiGirlPersona resolveCore3dPersona(String personaId, AiGirlPersona fallback) {

@@ -1,6 +1,7 @@
 package com.aicompanion.xiaoxiang.mixin;
 
 import com.aicompanion.config.AiCompanionConfig;
+import com.aicompanion.config.LlmApiProfile;
 import com.aicompanion.entity.AiCompanionEntity;
 import com.aicompanion.entity.AiCompanionManager;
 import com.aicompanion.entity.AiPlayerEntity;
@@ -10,18 +11,73 @@ import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = AiCompanionManager.class, remap = false)
 public abstract class AiCompanionManagerVisualsMixin {
+    @ModifyVariable(
+            method = "deterministicPlayerUuid(Ljava/util/UUID;Ljava/lang/String;)Ljava/util/UUID;",
+            at = @At("HEAD"),
+            argsOnly = true,
+            ordinal = 0)
+    private static String xx$resolvePersistentSlotIdentity(String apiSlotId) {
+        return CompanionRosterStore.resolveIdentitySlotId(apiSlotId);
+    }
+
+    @Redirect(
+            method = "reconcilePlayerCompanions",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
+    private List<LlmApiProfile> xx$filterPrimarySleepInReconcile(AiCompanionConfig config) {
+        return xx$filterSleepingPrimary(config);
+    }
+
+    @Redirect(
+            method = "tickPendingRespawns",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
+    private List<LlmApiProfile> xx$filterPrimarySleepInRespawn(AiCompanionConfig config) {
+        return xx$filterSleepingPrimary(config);
+    }
+
+    @Redirect(
+            method = "probeConfiguredApis",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
+    private List<LlmApiProfile> xx$filterPrimarySleepInProbe(AiCompanionConfig config) {
+        return xx$filterSleepingPrimary(config);
+    }
+
+    @Unique
+    private static List<LlmApiProfile> xx$filterSleepingPrimary(AiCompanionConfig config) {
+        List<LlmApiProfile> list = config.usableApiProfiles();
+        if (!CompanionRosterStore.isPrimarySleeping() || list.isEmpty()) {
+            return list;
+        }
+        List<LlmApiProfile> filtered = new ArrayList<>(list.size());
+        for (LlmApiProfile profile : list) {
+            if (profile != null && !"api-1".equals(profile.id)) {
+                filtered.add(profile);
+            }
+        }
+        return filtered;
+    }
     @Inject(method = "refreshCompanionVisuals", at = @At("TAIL"))
     private void xx$applyCustomDisplayName(
             CompanionAgent companion,

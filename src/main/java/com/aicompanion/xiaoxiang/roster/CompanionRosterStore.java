@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.event.server.ServerStartingEvent;
@@ -20,32 +21,55 @@ import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 /**
- * Persists per-slot custom display name and 3D persona overrides in
- * <world>/aicompanion/xiaoxiang_roster.json without modifying aicompanion's config schema.
+ * Persists per-slot custom display name, 3D persona, combat stance, primary-slot sleep state,
+ * and permanent character identity slot binding in <world>/aicompanion/xiaoxiang_roster.json
+ * without modifying aicompanion's config schema.
  */
 public final class CompanionRosterStore {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type MAP_TYPE = new TypeToken<Map<String, SlotOverride>>() {}.getType();
 
     private static final Map<String, SlotOverride> OVERRIDES = new ConcurrentHashMap<>();
+    private static final ThreadLocal<Boolean> BYPASS_IDENTITY_REMAP = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static volatile Path activeFile;
 
     public static final class SlotOverride {
         public String customName = "";
         public String personaId = "";
         public String combatStance = "";
+        public boolean sleeping = false;
+        public String identitySlotId = "";
 
         public SlotOverride() {
         }
 
         public SlotOverride(String customName, String personaId) {
-            this(customName, personaId, "");
+            this(customName, personaId, "", false, "");
         }
 
         public SlotOverride(String customName, String personaId, String combatStance) {
+            this(customName, personaId, combatStance, false, "");
+        }
+
+        public SlotOverride(
+                String customName,
+                String personaId,
+                String combatStance,
+                boolean sleeping,
+                String identitySlotId) {
             this.customName = cleanName(customName);
             this.personaId = cleanPersona(personaId);
             this.combatStance = cleanStance(combatStance);
+            this.sleeping = sleeping;
+            this.identitySlotId = cleanSlotId(identitySlotId);
+        }
+
+        public boolean isEmpty() {
+            return (customName == null || customName.isEmpty())
+                    && (personaId == null || personaId.isEmpty())
+                    && (combatStance == null || combatStance.isEmpty())
+                    && !sleeping
+                    && (identitySlotId == null || identitySlotId.isEmpty());
         }
     }
 
@@ -84,8 +108,12 @@ public final class CompanionRosterStore {
                     if (e.getKey() == null || e.getKey().isBlank() || e.getValue() == null) {
                         continue;
                     }
-                    OVERRIDES.put(e.getKey().strip(),
-                            new SlotOverride(e.getValue().customName, e.getValue().personaId, e.getValue().combatStance));
+                    OVERRIDES.put(e.getKey().strip(), new SlotOverride(
+                            e.getValue().customName,
+                            e.getValue().personaId,
+                            e.getValue().combatStance,
+                            e.getValue().sleeping,
+                            e.getValue().identitySlotId));
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -105,6 +133,65 @@ public final class CompanionRosterStore {
         } catch (IOException | RuntimeException ex) {
             AiCompanionXiaoxiangMod.LOGGER.warn("[AI Companion x Xiaoxiang] Failed to save xiaoxiang_roster.json", ex);
         }
+    }
+
+    public static <T> T withoutIdentityRemap(Supplier<T> action) {
+        Boolean prev = BYPASS_IDENTITY_REMAP.get();
+        BYPASS_IDENTITY_REMAP.set(Boolean.TRUE);
+        try {
+            return action.get();
+        } finally {
+            BYPASS_IDENTITY_REMAP.set(prev);
+        }
+    }
+
+    public static boolean isPrimarySleeping() {
+        SlotOverride ov = OVERRIDES.get("api-1");
+        return ov != null && ov.sleeping;
+    }
+
+    public static synchronized void setPrimarySleeping(boolean sleeping) {
+        SlotOverride existing = OVERRIDES.get("api-1");
+        SlotOverride next = new SlotOverride(
+                existing != null ? existing.customName : "",
+                existing != null ? existing.personaId : "",
+                existing != null ? existing.combatStance : "",
+                sleeping,
+                existing != null ? existing.identitySlotId : "");
+        if (next.isEmpty()) {
+            OVERRIDES.remove("api-1");
+        } else {
+            OVERRIDES.put("api-1", next);
+        }
+        save();
+    }
+
+    public static String resolveIdentitySlotId(String slotId) {
+        if (slotId == null || slotId.isBlank() || Boolean.TRUE.equals(BYPASS_IDENTITY_REMAP.get())) {
+            return slotId;
+        }
+        SlotOverride ov = OVERRIDES.get(slotId.strip());
+        if (ov != null && ov.identitySlotId != null && !ov.identitySlotId.isBlank()) {
+            return ov.identitySlotId;
+        }
+        return slotId;
+    }
+
+    public static boolean isIdentitySlotInUse(String candidateIdentityId) {
+        if (candidateIdentityId == null || candidateIdentityId.isBlank()) {
+            return false;
+        }
+        String target = candidateIdentityId.strip();
+        for (Map.Entry<String, SlotOverride> e : OVERRIDES.entrySet()) {
+            SlotOverride ov = e.getValue();
+            String bound = (ov != null && ov.identitySlotId != null && !ov.identitySlotId.isBlank())
+                    ? ov.identitySlotId
+                    : e.getKey();
+            if (target.equals(bound)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static String getCustomName(String slotId) {
@@ -141,13 +228,16 @@ public final class CompanionRosterStore {
         }
         String key = slotId.strip();
         SlotOverride existing = OVERRIDES.get(key);
-        String name = existing != null ? existing.customName : "";
-        String persona = existing != null ? existing.personaId : "";
-        String stance = cleanStance(stanceId);
-        if (name.isEmpty() && persona.isEmpty() && stance.isEmpty()) {
+        SlotOverride next = new SlotOverride(
+                existing != null ? existing.customName : "",
+                existing != null ? existing.personaId : "",
+                stanceId,
+                existing != null && existing.sleeping,
+                existing != null ? existing.identitySlotId : "");
+        if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
-            OVERRIDES.put(key, new SlotOverride(name, persona, stance));
+            OVERRIDES.put(key, next);
         }
         save();
     }
@@ -158,13 +248,39 @@ public final class CompanionRosterStore {
         }
         String key = slotId.strip();
         SlotOverride existing = OVERRIDES.get(key);
-        String stance = existing != null ? existing.combatStance : "";
-        String name = cleanName(customName);
-        String persona = cleanPersona(personaId);
-        if (name.isEmpty() && persona.isEmpty() && stance.isEmpty()) {
+        SlotOverride next = new SlotOverride(
+                customName,
+                personaId,
+                existing != null ? existing.combatStance : "",
+                existing != null && existing.sleeping,
+                existing != null ? existing.identitySlotId : "");
+        if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
-            OVERRIDES.put(key, new SlotOverride(name, persona, stance));
+            OVERRIDES.put(key, next);
+        }
+        save();
+    }
+
+    public static synchronized void setOverrideWithIdentity(
+            String slotId, String customName, String personaId, String identitySlotId) {
+        if (slotId == null || slotId.isBlank()) {
+            return;
+        }
+        String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        String cleanedIdentity = cleanSlotId(identitySlotId);
+        // Only persist explicit identitySlotId when it differs from the slot's own key or was explicitly provided
+        SlotOverride next = new SlotOverride(
+                customName,
+                personaId,
+                existing != null ? existing.combatStance : "",
+                existing != null && existing.sleeping,
+                cleanedIdentity);
+        if (next.isEmpty()) {
+            OVERRIDES.remove(key);
+        } else {
+            OVERRIDES.put(key, next);
         }
         save();
     }
@@ -179,15 +295,30 @@ public final class CompanionRosterStore {
     }
 
     public static synchronized void moveOverride(String fromSlotId, String toSlotId) {
-        if (fromSlotId == null || toSlotId == null || fromSlotId.equals(toSlotId)) {
+        moveOverrideForPromotion(fromSlotId, toSlotId, false);
+    }
+
+    public static synchronized void moveOverrideForPromotion(
+            String fromSlotId, String toSlotId, boolean sleeping) {
+        if (fromSlotId == null || toSlotId == null || fromSlotId.isBlank() || toSlotId.isBlank()) {
             return;
         }
-        SlotOverride ov = OVERRIDES.remove(fromSlotId.strip());
-        if (ov != null) {
-            OVERRIDES.put(toSlotId.strip(), ov);
-        } else {
-            OVERRIDES.remove(toSlotId.strip());
+        String src = fromSlotId.strip();
+        String dst = toSlotId.strip();
+        if (src.equals(dst)) {
+            return;
         }
+        SlotOverride ov = OVERRIDES.remove(src);
+        String boundIdentity = (ov != null && ov.identitySlotId != null && !ov.identitySlotId.isBlank())
+                ? ov.identitySlotId
+                : src;
+        SlotOverride promoted = new SlotOverride(
+                ov != null ? ov.customName : "",
+                ov != null ? ov.personaId : "",
+                ov != null ? ov.combatStance : "",
+                sleeping,
+                boundIdentity);
+        OVERRIDES.put(dst, promoted);
         save();
     }
 
@@ -213,5 +344,13 @@ public final class CompanionRosterStore {
         }
         String s = raw.strip().toUpperCase(java.util.Locale.ROOT);
         return ("DEFENSIVE".equals(s) || "BALANCED".equals(s) || "AGGRESSIVE".equals(s)) ? s : "";
+    }
+
+    private static String cleanSlotId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String s = raw.replace('\r', ' ').replace('\n', ' ').strip();
+        return s.length() > 64 ? s.substring(0, 64) : s;
     }
 }
