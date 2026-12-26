@@ -15,7 +15,8 @@
     "SoulStateGuardMixin",
     "DifuTransferGuardMixin",
     "AiGirlPersonaResolverMixin",
-    "AiCompanionManagerVisualsMixin"
+    "AiCompanionManagerVisualsMixin",
+    "AiPlayerReviveMixin"
   ],
   "client": [
     "HudOverlayOffsetMixin",

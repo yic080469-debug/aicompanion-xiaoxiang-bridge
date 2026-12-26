@@ -6,12 +6,17 @@ import com.aicompanion.entity.AiCompanionManager;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.persona.AiGirlPersona;
+import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
+import java.util.UUID;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = AiCompanionManager.class, remap = false)
 public abstract class AiCompanionManagerVisualsMixin {
@@ -36,5 +41,24 @@ public abstract class AiCompanionManagerVisualsMixin {
         } else if (companion instanceof AiCompanionEntity entity) {
             entity.setCustomName(Component.literal(customName));
         }
+    }
+
+    @Inject(method = "spawnRealAiPlayer", at = @At("RETURN"))
+    private void xx$ensureSpawnedAiPlayerAlive(
+            @Coerce Object world,
+            ServerPlayer owner,
+            AiGirlPersona persona,
+            String displayName,
+            String apiSlotId,
+            int slotIndex,
+            boolean announceJoin,
+            UUID forcedUuid,
+            CallbackInfoReturnable<AiPlayerEntity> cir) {
+        AiPlayerEntity spawned = cir.getReturnValue();
+        if (spawned == null) {
+            return;
+        }
+        CultivationCompanionGuards.sanitizeRevivedAiPlayer(spawned, "spawn-return");
+        CultivationCompanionGuards.ensureOriginInitialized(spawned);
     }
 }

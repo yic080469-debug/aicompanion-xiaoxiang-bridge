@@ -52,6 +52,7 @@ public final class XiaoxiangAiCommands {
                             return 1;
                         }))
                         .then(Commands.literal("recall").executes(ctx -> recallAll(ctx.getSource().getPlayerOrException())))
+                        .then(Commands.literal("revive").executes(ctx -> reviveAll(ctx.getSource().getPlayerOrException())))
                         .then(Commands.literal("tp")
                                 .executes(ctx -> recallAll(ctx.getSource().getPlayerOrException()))
                                 .then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx -> {
@@ -131,11 +132,24 @@ public final class XiaoxiangAiCommands {
 
     private static int recallAll(ServerPlayer player) {
         int moved = CultivationCompanionGuards.recallCompanionsToOwner(player);
+        if (moved == 0) {
+            moved = CultivationCompanionGuards.reviveAndRecallAll(player);
+        }
         if (moved > 0) {
             player.sendSystemMessage(Component.literal("[AI伙伴] 已将 " + moved + " 位伙伴直接传送到你身边！").withStyle(ChatFormatting.GREEN));
             return moved;
         }
-        player.sendSystemMessage(Component.literal("[AI伙伴] 当前没有可召回的在线伙伴，可按 F6 点「人员管理」或输入 /aicompanion spawn。").withStyle(ChatFormatting.YELLOW));
+        player.sendSystemMessage(Component.literal("[AI伙伴] 当前没有可召回的启用伙伴，可按 F6 点「人员管理」或输入 /xxai revive。").withStyle(ChatFormatting.YELLOW));
+        return 0;
+    }
+
+    private static int reviveAll(ServerPlayer player) {
+        int count = CultivationCompanionGuards.reviveAndRecallAll(player);
+        if (count > 0) {
+            player.sendSystemMessage(Component.literal("[AI伙伴] 已满血复活并召回全部 " + count + " 位伙伴到你身边！").withStyle(ChatFormatting.GREEN));
+            return count;
+        }
+        player.sendSystemMessage(Component.literal("[AI伙伴] 未找到可复活的启用伙伴，请检查 F6 → 人员管理 或 API 设置。").withStyle(ChatFormatting.YELLOW));
         return 0;
     }
 

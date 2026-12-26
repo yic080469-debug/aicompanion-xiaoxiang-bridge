@@ -155,7 +155,7 @@ public final class CompanionRosterScreen extends Screen {
                 Component.literal("全体到我身边").withStyle(ChatFormatting.AQUA),
                 toolbarY, 1, 4,
                 b -> {
-                    this.localFeedback = "正在将全部在线伙伴传送到你身边…";
+                    this.localFeedback = "正在复活/召唤并传送全部启用伙伴到你身边…";
                     XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.teleportToMe("", -1));
                 });
 
@@ -233,7 +233,8 @@ public final class CompanionRosterScreen extends Screen {
         int x = this.left + 6;
         int gap = 3;
 
-        int tpW = 54;
+        boolean needsRevive = !entry.spawned() && entry.enabled() && entry.usable();
+        int tpW = needsRevive ? 62 : 54;
         int cultW = 42;
         int chatW = 36;
         int bagW = 36;
@@ -243,7 +244,7 @@ public final class CompanionRosterScreen extends Screen {
 
         int needed = tpW + cultW + chatW + bagW + toggleW + editW + delW + gap * 6;
         if (needed > availW) {
-            tpW = 46;
+            tpW = needsRevive ? 54 : 46;
             cultW = 36;
             chatW = 32;
             bagW = 32;
@@ -252,10 +253,15 @@ public final class CompanionRosterScreen extends Screen {
             if (showDelete) delW = entry.slotId().equals(this.pendingDeleteSlotId) ? 48 : 32;
         }
 
+        Component tpLabel = needsRevive
+                ? Component.literal("复活/召唤").withStyle(ChatFormatting.GREEN)
+                : Component.literal("到身边").withStyle(ChatFormatting.AQUA);
         Button tpBtn = Button.builder(
-                Component.literal("到身边").withStyle(ChatFormatting.AQUA),
+                tpLabel,
                 b -> {
-                    this.localFeedback = "正在将「" + entry.displayName() + "」传送到你身边…";
+                    this.localFeedback = needsRevive
+                            ? "正在复活/召唤「" + entry.displayName() + "」到你身边…"
+                            : "正在将「" + entry.displayName() + "」传送到你身边…";
                     XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.teleportToMe(entry.slotId(), entry.entityId()));
                 }).bounds(x, btnY, tpW, btnH).build();
         tpBtn.active = entry.enabled() && entry.usable();
@@ -802,7 +808,7 @@ public final class CompanionRosterScreen extends Screen {
             graphics.drawString(this.font, fitText(meta, Math.max(40, cardRight - tx - 6)), tx, y + 5, 0x88CCFF);
 
             String locPart = !e.spawned()
-                    ? "未在场"
+                    ? (e.enabled() && e.usable() ? "未在场（点「复活/召唤」立刻召回）" : "未在场")
                     : (e.sameDimension()
                             ? "距离 " + e.distanceMeters() + "m"
                             : "在维度 " + shortDim(e.dimensionId()));

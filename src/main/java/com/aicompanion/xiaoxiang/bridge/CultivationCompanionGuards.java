@@ -1,6 +1,8 @@
 package com.aicompanion.xiaoxiang.bridge;
 
 import com.aicompanion.AiCompanionMod;
+import com.aicompanion.config.AiCompanionConfig;
+import com.aicompanion.config.LlmApiProfile;
 import com.aicompanion.entity.AiCompanionEntity;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
@@ -20,18 +22,27 @@ import com.xiaoxiang.cultivation.event.IdentityDrawHandler;
 import com.xiaoxiang.cultivation.event.SoulStateHandler;
 import com.xiaoxiang.cultivation.registry.ModItems;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
@@ -40,6 +51,7 @@ import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -48,6 +60,7 @@ import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.ProjectileImpactEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -68,15 +81,290 @@ public final class CultivationCompanionGuards {
     private static final int DIM_PULL_SETTLE_TICKS = 20;
     private static final int TELEPORT_RETRY_COOLDOWN_TICKS = 100;
     private static final int MAX_DIM_RETRIES = 3;
+    private static final int RESCUE_NOTIFY_COOLDOWN_TICKS = 60;
+    private static final int AUTO_REVIVE_COOLDOWN_TICKS = 200;
 
     private static final Map<UUID, Integer> PENDING_DIM_PULL_TICK = new ConcurrentHashMap<>();
     private static final Map<UUID, Integer> COMPANION_TP_COOLDOWN = new ConcurrentHashMap<>();
     private static final Map<UUID, DimFailureTracker> COMPANION_DIM_FAILURES = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> LAST_RESCUE_NOTIFY_TICK = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> OWNER_AUTO_REVIVE_COOLDOWN = new ConcurrentHashMap<>();
 
     private record DimFailureTracker(ResourceKey<Level> targetDim, int attempts) {
     }
 
     private CultivationCompanionGuards() {
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onLivingDeath(LivingDeathEvent event) {
+        LivingEntity entity = event.getEntity();
+        if (entity == null || entity.level().isClientSide()) {
+            return;
+        }
+        if (entity instanceof AiPlayerEntity aiPlayer) {
+            if (handleLethalRescue(aiPlayer, event.getSource())) {
+                event.setCanceled(true);
+            }
+        } else if (entity instanceof AiCompanionEntity maid) {
+            if (handleMaidLethalRescue(maid, event.getSource())) {
+                event.setCanceled(true);
+            }
+        }
+    }
+
+    /**
+     * Restores alive HP/DeathTime on an AiPlayerEntity that was loaded from a poisoned
+     * playerdata/<uuid>.dat (Health=0.0, DeathTime>=20).
+     */
+    public static boolean sanitizeRevivedAiPlayer(AiPlayerEntity aiPlayer, String reason) {
+        if (aiPlayer == null) {
+            return false;
+        }
+        if (aiPlayer.getHealth() > 0.0F && aiPlayer.deathTime <= 0 && !aiPlayer.isDeadOrDying()) {
+            return false;
+        }
+        float safeHp = Math.max(20.0F, aiPlayer.getMaxHealth());
+        aiPlayer.deathTime = 0;
+        aiPlayer.hurtTime = 0;
+        aiPlayer.fallDistance = 0.0F;
+        aiPlayer.clearFire();
+        aiPlayer.setHealth(safeHp);
+        aiPlayer.getFoodData().setFoodLevel(20);
+        aiPlayer.getFoodData().setSaturation(5.0F);
+        if (!aiPlayer.level().isClientSide()) {
+            aiPlayer.removeAllEffects();
+        }
+        AiCompanionXiaoxiangMod.LOGGER.info(
+                "[AI Companion x Xiaoxiang] Sanitized dead AiPlayerEntity {} ({}) -> restored HP={}",
+                aiPlayer.getName().getString(), reason, safeHp);
+        return true;
+    }
+
+    /**
+     * Cultivation-style guardian talisman rescue ("护道替身灵光"):
+     * Intercepts lethal blows on AI companions before vanilla death / difu / spirit-root penalty
+     * can trigger, restores full vitality + brief invulnerability, and safely recalls the companion
+     * right beside her human owner with inventory and cultivation completely intact.
+     */
+    public static boolean handleLethalRescue(AiPlayerEntity aiPlayer, DamageSource source) {
+        if (aiPlayer == null || aiPlayer.level().isClientSide()) {
+            return false;
+        }
+        MinecraftServer server = aiPlayer.getServer();
+        int nowTick = server != null ? server.getTickCount() : aiPlayer.tickCount;
+
+        float maxHp = Math.max(20.0F, aiPlayer.getMaxHealth());
+        aiPlayer.deathTime = 0;
+        aiPlayer.hurtTime = 0;
+        aiPlayer.fallDistance = 0.0F;
+        aiPlayer.invulnerableTime = 80;
+        aiPlayer.clearFire();
+        aiPlayer.setHealth(maxHp);
+        aiPlayer.getFoodData().setFoodLevel(20);
+        aiPlayer.getFoodData().setSaturation(5.0F);
+        aiPlayer.removeAllEffects();
+        aiPlayer.addEffect(new MobEffectInstance(MobEffects.DAMAGE_RESISTANCE, 120, 2, false, true));
+        aiPlayer.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 120, 1, false, true));
+        aiPlayer.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 240, 0, false, true));
+        aiPlayer.setLastHurtByMob(null);
+        aiPlayer.stopWork();
+        aiPlayer.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
+        cureSoulStateIfNeeded(aiPlayer);
+
+        UUID compId = aiPlayer.getUUID();
+        int lastNotify = LAST_RESCUE_NOTIFY_TICK.getOrDefault(compId, -10000);
+        if (nowTick - lastNotify < RESCUE_NOTIFY_COOLDOWN_TICKS) {
+            return true;
+        }
+        LAST_RESCUE_NOTIFY_TICK.put(compId, nowTick);
+
+        String killer = describeDamageCause(source);
+        String name = aiPlayer.getName().getString();
+        boolean zh = aiPlayer.prefersChinese();
+        aiPlayer.worldMemory().recordEvent(zh
+                ? "遭遇重伤(" + killer + ")，触发护道替身灵光遁回队友身边"
+                : "Rescued from lethal blow (" + killer + ") and returned to owner");
+
+        ServerPlayer owner = resolveReadyOwner(server, aiPlayer.ownerId());
+        if (owner != null) {
+            Vec3 safePos = findSafeNearbyPosition(owner, aiPlayer, 0);
+            try {
+                aiPlayer.teleportToLevel(owner.serverLevel(), safePos.x, safePos.y, safePos.z, owner.getYRot(), 0.0F);
+            } catch (RuntimeException ex) {
+                AiCompanionXiaoxiangMod.LOGGER.warn(
+                        "[AI Companion x Xiaoxiang] Failed rescue teleport for {}: {}", name, ex.getMessage());
+            }
+            aiPlayer.setHealth(Math.max(20.0F, aiPlayer.getMaxHealth()));
+            aiPlayer.deathTime = 0;
+            aiPlayer.invulnerableTime = 80;
+            aiPlayer.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
+
+            String chatMsg = zh
+                    ? "[AI伙伴] 「" + name + "」遭遇致命重伤（" + killer + "），已触发护道替身灵光遁回你身边满血复原！（背包与修为完好无损）"
+                    : "[AI Companion] " + name + " suffered a lethal blow (" + killer + ") and returned safely to your side at full HP!";
+            owner.sendSystemMessage(Component.literal(chatMsg).withStyle(ChatFormatting.GOLD));
+            if (AiCompanionMod.instance() != null) {
+                AiCompanionMod.manager().syncStatus(owner);
+            }
+        }
+
+        ServerLevel fxLevel = aiPlayer.serverLevel();
+        fxLevel.playSound(
+                null,
+                aiPlayer.getX(),
+                aiPlayer.getY(),
+                aiPlayer.getZ(),
+                SoundEvents.TOTEM_USE,
+                SoundSource.PLAYERS,
+                0.55F,
+                1.15F);
+        fxLevel.sendParticles(
+                ParticleTypes.TOTEM_OF_UNDYING,
+                aiPlayer.getX(),
+                aiPlayer.getY() + 1.0,
+                aiPlayer.getZ(),
+                24,
+                0.45,
+                0.65,
+                0.45,
+                0.12);
+        aiPlayer.showSpeechBubble(
+                zh ? "好险！刚才差点陨落，已触发护道灵光遁回你身边调息！" : "Whoa, close call! Guardian light pulled me back safely!",
+                110);
+        return true;
+    }
+
+    private static boolean handleMaidLethalRescue(AiCompanionEntity maid, DamageSource source) {
+        if (maid == null || maid.level().isClientSide()) {
+            return false;
+        }
+        float maxHp = Math.max(20.0F, maid.getMaxHealth());
+        maid.deathTime = 0;
+        maid.hurtTime = 0;
+        maid.fallDistance = 0.0F;
+        maid.invulnerableTime = 80;
+        maid.clearFire();
+        maid.setHealth(maxHp);
+        maid.removeAllEffects();
+        maid.addEffect(new MobEffectInstance(MobEffects.DAMAGE_RESISTANCE, 120, 2, false, true));
+        maid.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 240, 0, false, true));
+        maid.setLastHurtByMob(null);
+        maid.stopWork();
+        maid.assign(AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER));
+
+        MinecraftServer server = maid.getServer();
+        ServerPlayer owner = resolveReadyOwner(server, maid.ownerId());
+        if (owner != null) {
+            recallSingleCompanion(owner, maid, 0);
+            owner.sendSystemMessage(Component.literal(
+                    "[AI伙伴] 「" + maid.getName().getString() + "」遭遇致命重伤（"
+                            + describeDamageCause(source) + "），已触发护道替身灵光遁回你身边满血复原！")
+                    .withStyle(ChatFormatting.GOLD));
+        }
+        return true;
+    }
+
+    private static String describeDamageCause(DamageSource source) {
+        if (source == null) {
+            return "未知伤害";
+        }
+        Entity attacker = source.getEntity();
+        if (attacker == null) {
+            attacker = source.getDirectEntity();
+        }
+        if (attacker != null) {
+            return attacker.getName().getString();
+        }
+        String msgId = source.getMsgId();
+        return switch (msgId == null ? "" : msgId) {
+            case "fall" -> "高空坠落";
+            case "lava", "inFire", "onFire" -> "火焰/岩浆";
+            case "drown" -> "溺水";
+            case "inWall", "cramming" -> "窒息";
+            case "outOfWorld", "fellOutOfWorld" -> "跌落虚空";
+            case "magic", "indirectMagic" -> "法术伤害";
+            case "lightningBolt" -> "天雷";
+            default -> (msgId == null || msgId.isBlank()) ? "致命伤害" : msgId;
+        };
+    }
+
+    private static ServerPlayer resolveReadyOwner(MinecraftServer server, UUID ownerId) {
+        if (server == null) {
+            return null;
+        }
+        if (ownerId != null) {
+            ServerPlayer owner = server.getPlayerList().getPlayer(ownerId);
+            if (isReadyHumanOwner(owner)) {
+                return owner;
+            }
+        }
+        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
+            if (isReadyHumanOwner(sp)) {
+                return sp;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Dismisses any dead/corrupt AiPlayerEntity zombies lingering in PlayerList for the given owner
+     * so spawnOrSummon can immediately respawn them fresh and alive.
+     */
+    public static int purgeDeadOwnedCompanions(MinecraftServer server, UUID ownerId) {
+        if (server == null) {
+            return 0;
+        }
+        int purged = 0;
+        for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
+            if (!(sp instanceof AiPlayerEntity ap)) {
+                continue;
+            }
+            if (ownerId != null && !ownerId.equals(ap.ownerId())) {
+                continue;
+            }
+            if (!ap.isAlive() || ap.getHealth() <= 0.0F || ap.deathTime > 0 || ap.isRemoved()) {
+                AiCompanionXiaoxiangMod.LOGGER.info(
+                        "[AI Companion x Xiaoxiang] Purging dead/zombie AiPlayerEntity {} (hp={}, deathTime={})",
+                        ap.getName().getString(), ap.getHealth(), ap.deathTime);
+                ap.dismissAgent(server);
+                purged++;
+            }
+        }
+        return purged;
+    }
+
+    /**
+     * Revives/summons all enabled companions for the owner, ensures full HP & healthy state,
+     * and teleports them right beside the owner. Returns live companion count.
+     */
+    public static int reviveAndRecallAll(ServerPlayer owner) {
+        if (!isReadyHumanOwner(owner) || owner.getServer() == null || AiCompanionMod.instance() == null) {
+            return 0;
+        }
+        MinecraftServer server = owner.getServer();
+        purgeDeadOwnedCompanions(server, owner.getUUID());
+        AiCompanionMod.manager().spawnOrSummon(owner);
+        List<CompanionAgent> live = findAllOwnedCompanions(server, owner.getUUID());
+        for (int i = 0; i < live.size(); i++) {
+            CompanionAgent c = live.get(i);
+            LivingEntity actor = c.asEntity();
+            if (actor instanceof AiPlayerEntity ap) {
+                sanitizeRevivedAiPlayer(ap, "manual-revive");
+                float maxHp = Math.max(20.0F, ap.getMaxHealth());
+                if (ap.getHealth() < maxHp) {
+                    ap.setHealth(maxHp);
+                }
+                ap.clearFire();
+                ap.getFoodData().setFoodLevel(20);
+                ensureOriginInitialized(ap);
+            } else {
+                actor.setHealth(Math.max(20.0F, actor.getMaxHealth()));
+            }
+            recallSingleCompanion(owner, c, i);
+        }
+        AiCompanionMod.manager().syncStatus(owner);
+        return live.size();
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -250,6 +538,8 @@ public final class CultivationCompanionGuards {
         PENDING_DIM_PULL_TICK.remove(id);
         COMPANION_TP_COOLDOWN.remove(id);
         COMPANION_DIM_FAILURES.remove(id);
+        LAST_RESCUE_NOTIFY_TICK.remove(id);
+        OWNER_AUTO_REVIVE_COOLDOWN.remove(id);
         CompanionStudyService.clearFor(id);
     }
 
@@ -258,6 +548,8 @@ public final class CultivationCompanionGuards {
         PENDING_DIM_PULL_TICK.clear();
         COMPANION_TP_COOLDOWN.clear();
         COMPANION_DIM_FAILURES.clear();
+        LAST_RESCUE_NOTIFY_TICK.clear();
+        OWNER_AUTO_REVIVE_COOLDOWN.clear();
         CompanionStudyService.clearCache();
     }
 
@@ -286,12 +578,100 @@ public final class CultivationCompanionGuards {
         if (nowTick % 40 != 0) {
             return;
         }
+        Set<UUID> ownersNeedingRevive = new HashSet<>();
         for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
             if (sp instanceof AiPlayerEntity aiPlayer) {
+                if (!aiPlayer.isAlive() || aiPlayer.getHealth() <= 0.0F || aiPlayer.deathTime > 0 || aiPlayer.isRemoved()) {
+                    UUID ownerId = aiPlayer.ownerId();
+                    AiCompanionXiaoxiangMod.LOGGER.info(
+                            "[AI Companion x Xiaoxiang] Watchdog detected dead AiPlayerEntity {} (hp={}, deathTime={}); auto-reviving",
+                            aiPlayer.getName().getString(), aiPlayer.getHealth(), aiPlayer.deathTime);
+                    aiPlayer.dismissAgent(server);
+                    if (ownerId != null) {
+                        ownersNeedingRevive.add(ownerId);
+                    }
+                    continue;
+                }
                 ensureOriginInitialized(aiPlayer);
                 CompanionStudyService.studyInventory(aiPlayer, null, false);
+                applyOutOfCombatQiRegen(aiPlayer);
             } else if (isReadyHumanOwner(sp) && !PENDING_DIM_PULL_TICK.containsKey(sp.getUUID())) {
                 pullCrossDimensionCompanions(server, sp, nowTick, false);
+            }
+        }
+
+        // Immediate auto-revive for any owner whose companion was purged by the dead-zombie watchdog
+        if (!ownersNeedingRevive.isEmpty() && AiCompanionMod.instance() != null) {
+            for (UUID ownerId : ownersNeedingRevive) {
+                ServerPlayer owner = server.getPlayerList().getPlayer(ownerId);
+                if (isReadyHumanOwner(owner)) {
+                    OWNER_AUTO_REVIVE_COOLDOWN.put(ownerId, nowTick + AUTO_REVIVE_COOLDOWN_TICKS);
+                    AiCompanionMod.manager().spawnOrSummon(owner);
+                }
+            }
+        }
+
+        // Periodic safety net (every 6s): if any enabled API companion is missing, auto-summon/revive her
+        if (nowTick % 120 == 0 && AiCompanionMod.instance() != null) {
+            checkMissingEnabledCompanions(server, nowTick);
+        }
+    }
+
+    private static void applyOutOfCombatQiRegen(AiPlayerEntity aiPlayer) {
+        float maxHp = aiPlayer.getMaxHealth();
+        if (aiPlayer.getHealth() >= maxHp || aiPlayer.hurtTime > 0 || aiPlayer.isOnFire()) {
+            return;
+        }
+        int sinceLastHurt = aiPlayer.tickCount - aiPlayer.getLastHurtByMobTimestamp();
+        if (sinceLastHurt > 100 || aiPlayer.getLastHurtByMobTimestamp() <= 0) {
+            aiPlayer.heal(Math.max(1.0F, maxHp * 0.03F));
+        }
+    }
+
+    private static void checkMissingEnabledCompanions(MinecraftServer server, int nowTick) {
+        AiCompanionConfig config;
+        try {
+            config = AiCompanionMod.configStore()
+                    .loadWorldConfig(server.getWorldPath(LevelResource.ROOT))
+                    .copy()
+                    .sanitize();
+        } catch (RuntimeException ex) {
+            return;
+        }
+        if (!config.enabled || !config.autoSpawnCompanion || !config.isApiMode()) {
+            return;
+        }
+        List<LlmApiProfile> usable = config.usableApiProfiles();
+        if (usable.isEmpty()) {
+            return;
+        }
+        for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
+            if (!isReadyHumanOwner(sp)) {
+                continue;
+            }
+            UUID ownerId = sp.getUUID();
+            int nextAllowed = OWNER_AUTO_REVIVE_COOLDOWN.getOrDefault(ownerId, 0);
+            if (nowTick < nextAllowed) {
+                continue;
+            }
+            List<CompanionAgent> live = findAllOwnedCompanions(server, ownerId);
+            Set<String> liveSlots = new HashSet<>();
+            for (CompanionAgent agent : live) {
+                if (agent.isPlayerAgent() && agent.apiSlotId() != null) {
+                    liveSlots.add(agent.apiSlotId());
+                }
+            }
+            boolean missingAny = false;
+            for (LlmApiProfile profile : usable) {
+                if (profile != null && !liveSlots.contains(profile.id)) {
+                    missingAny = true;
+                    break;
+                }
+            }
+            if (missingAny) {
+                OWNER_AUTO_REVIVE_COOLDOWN.put(ownerId, nowTick + AUTO_REVIVE_COOLDOWN_TICKS);
+                purgeDeadOwnedCompanions(server, ownerId);
+                AiCompanionMod.manager().spawnOrSummon(sp);
             }
         }
     }

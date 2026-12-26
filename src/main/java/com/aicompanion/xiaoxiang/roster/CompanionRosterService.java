@@ -139,44 +139,53 @@ public final class CompanionRosterService {
 
     private static void handleTeleportToMe(ServerPlayer player, String slotId, int targetEntityId) {
         MinecraftServer server = player.getServer();
+        CultivationCompanionGuards.purgeDeadOwnedCompanions(server, player.getUUID());
         List<CompanionAgent> allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
-        if (allOwned.isEmpty()) {
-            AiCompanionMod.manager().spawnOrSummon(player);
-            allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
-        }
-
-        CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
-        if (specific == null && slotId != null && !slotId.isBlank()) {
-            // Companion may have just respawned or not been summoned yet; try spawning via manager first
-            AiCompanionMod.manager().spawnOrSummon(player);
-            allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
-            specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
-        }
-        if (specific != null) {
-            String name = specific.asEntity().getName().getString();
-            boolean ok = CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
-            String msg = ok
-                    ? "已将「" + name + "」直接传送到你身边！"
-                    : "暂时无法将「" + name + "」传送过来，请检查当前位置。";
-            player.sendSystemMessage(Component.literal("[AI伙伴] " + msg)
-                    .withStyle(ok ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
-            sendRosterSnapshot(player, false, msg);
-            return;
-        }
+        boolean newlySummoned = false;
 
         if (slotId != null && !slotId.isBlank()) {
+            CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+            if (specific == null) {
+                AiCompanionMod.manager().spawnOrSummon(player);
+                allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
+                specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+                newlySummoned = specific != null;
+            }
+            if (specific != null) {
+                if (specific instanceof AiPlayerEntity ap) {
+                    CultivationCompanionGuards.sanitizeRevivedAiPlayer(ap, "roster-teleport");
+                    CultivationCompanionGuards.ensureOriginInitialized(ap);
+                }
+                String name = specific.asEntity().getName().getString();
+                boolean ok = CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
+                String msg;
+                if (ok) {
+                    msg = newlySummoned
+                            ? "已复活/召唤「" + name + "」并直接传送到你身边！"
+                            : "已将「" + name + "」直接传送到你身边！";
+                } else {
+                    msg = "暂时无法将「" + name + "」传送过来，请检查当前位置。";
+                }
+                player.sendSystemMessage(Component.literal("[AI伙伴] " + msg)
+                        .withStyle(ok ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+                sendRosterSnapshot(player, false, msg);
+                return;
+            }
+
             String msg = "api-1".equals(slotId)
-                    ? "主伙伴正在重生或尚未就绪，请等待 2 秒后点「刷新列表」再点「到身边」。"
-                    : "该槽位伙伴尚未召唤或已休眠，请先点「启用」或等 2 秒重生后再传送。";
+                    ? "主伙伴未能召唤，请检查 API 配置是否有效或尝试 /xxai revive。"
+                    : "该槽位伙伴已休眠或 API 未就绪，请先点击「启用」后再复活/召唤。";
             player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
             sendRosterSnapshot(player, false, msg);
             return;
         }
 
+        // Recall / revive all enabled companions
+        AiCompanionMod.manager().spawnOrSummon(player);
         int moved = CultivationCompanionGuards.recallCompanionsToOwner(player);
         String msg = moved > 0
-                ? "已将 " + moved + " 位伙伴直接传送到你身边！"
-                : "当前没有可传送的在线伙伴，请先新增或启用伙伴。";
+                ? "已将全部 " + moved + " 位伙伴召唤并直接传送到你身边！"
+                : "当前没有可召唤的启用伙伴，请先新增或启用伙伴。";
         player.sendSystemMessage(Component.literal("[AI伙伴] " + msg)
                 .withStyle(moved > 0 ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
         sendRosterSnapshot(player, false, msg);
