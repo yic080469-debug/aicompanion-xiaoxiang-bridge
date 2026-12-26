@@ -1,0 +1,40 @@
+# Gradle & build outputs
+.gradle/
+build/
+out/
+run/
+
+# Third-party compileOnly mod jars (place locally to build; do not commit)
+libs/*.jar
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets, local configs, API keys, saves, and logs
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*secret*
+*token*
+*apikey*
+config/
+saves/
+logs/
+options.txt
+default-config.json
+xiaoxiang_roster.json

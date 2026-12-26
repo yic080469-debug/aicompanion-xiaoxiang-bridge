@@ -1,0 +1,41 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+description='''
+Bridges AI Companion (LLM co-op players & offline maids) with Xiaoxiang Cultivation World:
+adds cultivation perception, alchemy/talisman/formation/meditation/breakthrough/pill/spell actions,
+and resolves modpack conflicts (IdentityDrawHandler, PlayerRevive, StarterKit, HUD overlap, formation passage).
+'''
+
+[[dependencies.${mod_id}]]
+modId="forge"
+mandatory=true
+versionRange="[47.3,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="aicompanion"
+mandatory=true
+versionRange="[1.0.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="xiaoxiang_cultivation"
+mandatory=true
+versionRange="[0.3.0,)"
+ordering="AFTER"
+side="BOTH"

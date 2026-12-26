@@ -1,0 +1,664 @@
+package com.aicompanion.xiaoxiang.roster;
+
+import com.aicompanion.AiCompanionMod;
+import com.aicompanion.config.AiCompanionConfig;
+import com.aicompanion.config.LlmApiProfile;
+import com.aicompanion.config.LlmProtocol;
+import com.aicompanion.config.LlmProviderPreset;
+import com.aicompanion.entity.AiCompanionEntity;
+import com.aicompanion.entity.AiPlayerEntity;
+import com.aicompanion.entity.CompanionAgent;
+import com.aicompanion.llm.AiActionCommand;
+import com.aicompanion.persona.AiGirlPersona;
+import com.aicompanion.persona.AiGirlPersonaResolver;
+import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
+import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
+import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
+import com.aicompanion.xiaoxiang.network.XiaoxiangNetwork;
+import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.storage.LevelResource;
+
+/**
+ * Server-side handler for companion roster management, adding/editing/removing companions,
+ * and instant direct teleport-to-player actions.
+ */
+public final class CompanionRosterService {
+    private CompanionRosterService() {
+    }
+
+    public static void sendRosterSnapshot(ServerPlayer player, boolean openScreen, String feedback) {
+        if (player == null || player.getServer() == null || AiCompanionMod.instance() == null) {
+            return;
+        }
+        S2CRosterSnapshotPacket pkt = buildSnapshot(player, openScreen, feedback);
+        XiaoxiangNetwork.sendToPlayer(player, pkt);
+    }
+
+    public static void handlePacket(ServerPlayer player, C2SRosterActionPacket pkt) {
+        if (player == null || pkt == null || player.getServer() == null || AiCompanionMod.instance() == null) {
+            return;
+        }
+        switch (pkt.action()) {
+            case REQUEST_ROSTER -> sendRosterSnapshot(player, false, "");
+            case TELEPORT_TO_ME -> handleTeleportToMe(player, pkt.slotId(), pkt.targetEntityId());
+            case ADD_COMPANION -> handleAddCompanion(player, pkt);
+            case UPDATE_COMPANION -> handleUpdateCompanion(player, pkt);
+            case TOGGLE_ENABLED -> handleToggleEnabled(player, pkt.slotId());
+            case REMOVE_COMPANION -> handleRemoveCompanion(player, pkt.slotId());
+            case QUICK_ORDER -> handleQuickOrder(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
+        }
+    }
+
+    private static void handleTeleportToMe(ServerPlayer player, String slotId, int targetEntityId) {
+        MinecraftServer server = player.getServer();
+        List<CompanionAgent> allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
+        if (allOwned.isEmpty()) {
+            AiCompanionMod.manager().spawnOrSummon(player);
+            allOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
+        }
+
+        CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        if (specific != null) {
+            String name = specific.asEntity().getName().getString();
+            boolean ok = CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
+            String msg = ok
+                    ? "已将「" + name + "」直接传送到你身边！"
+                    : "暂时无法将「" + name + "」传送过来，请检查当前位置。";
+            player.sendSystemMessage(Component.literal("[AI伙伴] " + msg)
+                    .withStyle(ok ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+            sendRosterSnapshot(player, false, msg);
+            return;
+        }
+
+        if (slotId != null && !slotId.isBlank()) {
+            String msg = "该槽位伙伴尚未召唤或已休眠，请先点击「启用」后再传送。";
+            player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
+            sendRosterSnapshot(player, false, msg);
+            return;
+        }
+
+        int moved = CultivationCompanionGuards.recallCompanionsToOwner(player);
+        String msg = moved > 0
+                ? "已将 " + moved + " 位伙伴直接传送到你身边！"
+                : "当前没有可传送的在线伙伴，请先新增或启用伙伴。";
+        player.sendSystemMessage(Component.literal("[AI伙伴] " + msg)
+                .withStyle(moved > 0 ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+        sendRosterSnapshot(player, false, msg);
+    }
+
+    private static void handleAddCompanion(ServerPlayer player, C2SRosterActionPacket pkt) {
+        if (!AiCompanionMod.manager().canEditConfig(player)) {
+            sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可新增伙伴。");
+            return;
+        }
+        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        AiGirlPersona chosenPersona = resolveCore3dPersona(pkt.personaId(), AiGirlPersona.QWEN);
+        String customName = cleanShort(pkt.customName(), 32);
+        String customPrompt = cleanShort(pkt.customPrompt(), 2048);
+
+        if (pkt.reusePrimaryApi() && !config.isApiMode()) {
+            // Offline maid mode: add persona to selectedOfflineMaids
+            List<String> maids = new ArrayList<>();
+            for (AiGirlPersona p : config.resolvedOfflineMaids()) {
+                maids.add(p.id());
+            }
+            if (maids.size() >= AiCompanionConfig.MAX_COMPANION_SLOTS) {
+                sendRosterSnapshot(player, false, "伙伴数量已达上限（12 位）。");
+                return;
+            }
+            if (!maids.contains(chosenPersona.id())) {
+                maids.add(chosenPersona.id());
+            }
+            config.enabled = true;
+            config.autoSpawnCompanion = true;
+            config.selectedOfflineMaids = maids;
+            AiCompanionMod.manager().handleSaveConfig(player, config, false);
+            sendRosterSnapshot(player, false, "已新增离线灵侍「" + chosenPersona.defaultNameZh() + "」！");
+            return;
+        }
+
+        if (config.allApiProfiles().size() >= AiCompanionConfig.MAX_COMPANION_SLOTS) {
+            sendRosterSnapshot(player, false, "API 伙伴数量已达上限（12 位）。");
+            return;
+        }
+
+        LlmApiProfile template = findUsableTemplateProfile(config);
+        LlmApiProfile next = new LlmApiProfile();
+        String newSlotId = allocateNextSlotId(config);
+        next.id = newSlotId;
+        next.enabled = true;
+
+        if (pkt.reusePrimaryApi()) {
+            if (template == null) {
+                sendRosterSnapshot(player, false, "当前尚未配置可用的主 API，请关闭「复用主 API」手动填写，或先在 API 设置中配置。");
+                return;
+            }
+            next.preset = template.preset;
+            next.protocol = template.protocol;
+            next.baseUrl = template.baseUrl;
+            next.apiKey = template.apiKey;
+            next.model = template.model;
+            next.customHeaders = template.customHeaders == null
+                    ? new LinkedHashMap<>()
+                    : new LinkedHashMap<>(template.customHeaders);
+        } else {
+            String url = cleanShort(pkt.customBaseUrl(), 512);
+            String key = cleanShort(pkt.customApiKey(), 512);
+            String model = cleanShort(pkt.customModel(), 128);
+            if (url.isBlank() || model.isBlank()) {
+                sendRosterSnapshot(player, false, "自定义 API 需要填写 Base URL 和模型名。");
+                return;
+            }
+            next.preset = LlmProviderPreset.CUSTOM;
+            next.protocol = LlmProtocol.OPENAI_COMPATIBLE;
+            next.baseUrl = url;
+            next.apiKey = key;
+            next.model = model;
+        }
+        next.systemPrompt = customPrompt;
+
+        if (!next.isUsable()) {
+            sendRosterSnapshot(player, false, "新增伙伴的 API 配置不完整（请检查 URL / Key / 模型名）。");
+            return;
+        }
+
+        CompanionRosterStore.setOverride(newSlotId, customName, chosenPersona.id());
+        config.enabled = true;
+        config.autoSpawnCompanion = true;
+        config.extraApiProfiles.add(next);
+        AiCompanionMod.manager().handleSaveConfig(player, config, false);
+
+        // Ensure newly spawned companion is initialized & standing right beside owner
+        for (CompanionAgent agent : CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID())) {
+            if (newSlotId.equals(agent.apiSlotId()) && agent instanceof AiPlayerEntity ap) {
+                CultivationCompanionGuards.ensureOriginInitialized(ap);
+                break;
+            }
+        }
+
+        String finalName = customName.isBlank() ? chosenPersona.defaultNameZh() : customName;
+        String msg = "已新增伙伴「" + finalName + "」（" + chosenPersona.defaultNameZh() + "），已召唤至你身边！";
+        player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.GREEN));
+        sendRosterSnapshot(player, false, msg);
+    }
+
+    private static void handleUpdateCompanion(ServerPlayer player, C2SRosterActionPacket pkt) {
+        if (!AiCompanionMod.manager().canEditConfig(player)) {
+            sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可编辑伙伴。");
+            return;
+        }
+        String slotId = cleanShort(pkt.slotId(), 64);
+        if (slotId.isBlank()) {
+            sendRosterSnapshot(player, false, "未指定要编辑的伙伴槽位。");
+            return;
+        }
+        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        String customName = cleanShort(pkt.customName(), 32);
+        String customPrompt = cleanShort(pkt.customPrompt(), 2048);
+        AiGirlPersona persona = resolveCore3dPersona(pkt.personaId(), null);
+        String personaId = persona == null ? "" : persona.id();
+
+        boolean found = false;
+        if ("api-1".equals(slotId)) {
+            if (!customPrompt.isBlank()) {
+                config.systemPrompt = customPrompt;
+            }
+            found = true;
+        } else {
+            for (LlmApiProfile extra : config.extraApiProfiles) {
+                if (extra != null && slotId.equals(extra.id)) {
+                    extra.systemPrompt = customPrompt;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            sendRosterSnapshot(player, false, "未找到槽位：" + slotId);
+            return;
+        }
+
+        CompanionRosterStore.setOverride(slotId, customName, personaId);
+        AiCompanionMod.manager().handleSaveConfig(player, config, false);
+        String display = !customName.isBlank()
+                ? customName
+                : (persona != null ? persona.defaultNameZh() : slotId);
+        String msg = "已更新伙伴「" + display + "」的名称、外观与设定！";
+        player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.GREEN));
+        sendRosterSnapshot(player, false, msg);
+    }
+
+    private static void handleToggleEnabled(ServerPlayer player, String slotId) {
+        if (!AiCompanionMod.manager().canEditConfig(player)) {
+            sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可切换伙伴状态。");
+            return;
+        }
+        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        if ("api-1".equals(slotId)) {
+            sendRosterSnapshot(player, false, "主槽位始终随系统开启；如需替换主伙伴，请先新增其他伙伴或前往 API 设置。");
+            return;
+        }
+        for (LlmApiProfile extra : config.extraApiProfiles) {
+            if (extra != null && slotId.equals(extra.id)) {
+                extra.enabled = !extra.enabled;
+                boolean nowEnabled = extra.enabled;
+                AiCompanionMod.manager().handleSaveConfig(player, config, false);
+                String name = resolveDisplayName(extra, true);
+                String msg = nowEnabled
+                        ? "已唤醒伙伴「" + name + "」，正在赶来你身边！"
+                        : "已让伙伴「" + name + "」进入休眠（背包与修为已保存）。";
+                player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.AQUA));
+                sendRosterSnapshot(player, false, msg);
+                return;
+            }
+        }
+        sendRosterSnapshot(player, false, "未找到伙伴槽位：" + slotId);
+    }
+
+    private static void handleRemoveCompanion(ServerPlayer player, String slotId) {
+        if (!AiCompanionMod.manager().canEditConfig(player)) {
+            sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可移除伙伴。");
+            return;
+        }
+        AiCompanionConfig config = loadWorldConfig(player.getServer());
+        if (slotId != null && slotId.startsWith("maid:")) {
+            String maidId = slotId.substring("maid:".length());
+            List<String> maids = new ArrayList<>();
+            for (AiGirlPersona p : config.resolvedOfflineMaids()) {
+                maids.add(p.id());
+            }
+            if (maids.size() <= 1) {
+                sendRosterSnapshot(player, false, "至少需要保留 1 位离线伙伴。");
+                return;
+            }
+            maids.remove(maidId);
+            config.selectedOfflineMaids = maids;
+            AiCompanionMod.manager().handleSaveConfig(player, config, false);
+            sendRosterSnapshot(player, false, "已移除离线伙伴。");
+            return;
+        }
+
+        if ("api-1".equals(slotId)) {
+            if (config.extraApiProfiles.isEmpty()) {
+                sendRosterSnapshot(player, false, "无法删除唯一的主 API 槽位；如需修改请点「编辑」或前往 API 设置。");
+                return;
+            }
+            LlmApiProfile promoted = config.extraApiProfiles.remove(0);
+            config.llmPreset = promoted.preset;
+            config.llmProtocol = promoted.protocol;
+            config.llmBaseUrl = promoted.baseUrl;
+            config.llmApiKey = promoted.apiKey;
+            config.llmModel = promoted.model;
+            config.customHeaders = promoted.customHeaders == null
+                    ? new LinkedHashMap<>()
+                    : new LinkedHashMap<>(promoted.customHeaders);
+            if (promoted.systemPrompt != null && !promoted.systemPrompt.isBlank()) {
+                config.systemPrompt = promoted.systemPrompt;
+            }
+            CompanionRosterStore.moveOverride(promoted.id, "api-1");
+            AiCompanionMod.manager().handleSaveConfig(player, config, false);
+            sendRosterSnapshot(player, false, "已移除原主伙伴，并由下一位伙伴接任主槽位。");
+            return;
+        }
+
+        for (int i = 0; i < config.extraApiProfiles.size(); i++) {
+            LlmApiProfile extra = config.extraApiProfiles.get(i);
+            if (extra != null && slotId.equals(extra.id)) {
+                String name = resolveDisplayName(extra, true);
+                config.extraApiProfiles.remove(i);
+                CompanionRosterStore.removeOverride(slotId);
+                AiCompanionMod.manager().handleSaveConfig(player, config, false);
+                String msg = "已移除伙伴「" + name + "」。";
+                player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.YELLOW));
+                sendRosterSnapshot(player, false, msg);
+                return;
+            }
+        }
+        sendRosterSnapshot(player, false, "未找到要移除的伙伴槽位。");
+    }
+
+    private static void handleQuickOrder(ServerPlayer player, String slotId, int targetEntityId, String orderCode) {
+        List<CompanionAgent> allOwned = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        CompanionAgent specific = resolveSpecificCompanion(allOwned, slotId, targetEntityId);
+        List<CompanionAgent> targets = specific != null
+                ? List.of(specific)
+                : (slotId != null && !slotId.isBlank() ? List.of() : allOwned);
+
+        if (targets.isEmpty()) {
+            sendRosterSnapshot(player, false, "当前没有可用的在线伙伴可执行该指令。");
+            return;
+        }
+
+        String code = orderCode == null ? "" : orderCode.strip().toUpperCase(Locale.ROOT);
+        if ("OPEN_DIALOG".equals(code)) {
+            CompanionAgent target = targets.get(0);
+            if (target.asEntity().level() != player.serverLevel()) {
+                CultivationCompanionGuards.recallSingleCompanion(player, target, 0);
+            }
+            AiCompanionMod.manager().openDialog(player, target);
+            return;
+        }
+        if ("OPEN_BACKPACK".equals(code)) {
+            CompanionAgent target = targets.get(0);
+            if (target.asEntity().level() != player.serverLevel()) {
+                CultivationCompanionGuards.recallSingleCompanion(player, target, 0);
+            }
+            AiCompanionMod.manager().openMaidBackpack(player, target);
+            return;
+        }
+
+        AiActionCommand cmd;
+        String label;
+        switch (code) {
+            case "DEFEND" -> {
+                cmd = AiActionCommand.of(AiActionCommand.ActionType.DEFEND_PLAYER);
+                label = "贴身护卫";
+            }
+            case "MEDITATE" -> {
+                cmd = AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, "xx:meditate");
+                label = "打坐修炼";
+            }
+            case "REST" -> {
+                cmd = AiActionCommand.of(AiActionCommand.ActionType.REST_IDLE);
+                label = "原地待命";
+            }
+            default -> {
+                cmd = AiActionCommand.of(AiActionCommand.ActionType.FOLLOW_PLAYER);
+                label = "跟随";
+            }
+        }
+
+        for (CompanionAgent c : targets) {
+            c.assign(cmd);
+        }
+        AiCompanionMod.manager().syncStatus(player);
+        String msg = targets.size() == 1
+                ? "已令「" + targets.get(0).asEntity().getName().getString() + "」执行：" + label
+                : "已令全部 " + targets.size() + " 位伙伴执行：" + label;
+        player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.AQUA));
+        sendRosterSnapshot(player, false, msg);
+    }
+
+    private static S2CRosterSnapshotPacket buildSnapshot(ServerPlayer player, boolean openScreen, String feedback) {
+        MinecraftServer server = player.getServer();
+        AiCompanionConfig config = loadWorldConfig(server);
+        boolean editable = AiCompanionMod.manager().canEditConfig(player);
+        boolean apiMode = config.isApiMode();
+        LlmApiProfile template = findUsableTemplateProfile(config);
+        boolean hasPrimaryApi = template != null;
+        String primaryModelSummary = template == null
+                ? "未配置可用 API"
+                : template.model + " (" + shortHost(template.baseUrl) + ")";
+
+        List<CompanionAgent> liveOwned = CultivationCompanionGuards.findAllOwnedCompanions(server, player.getUUID());
+        Map<String, CompanionAgent> liveBySlot = new HashMap<>();
+        List<CompanionAgent> liveMaids = new ArrayList<>();
+        for (CompanionAgent agent : liveOwned) {
+            if (agent.isPlayerAgent() && agent.apiSlotId() != null && !agent.apiSlotId().isBlank()) {
+                liveBySlot.put(agent.apiSlotId(), agent);
+            } else {
+                liveMaids.add(agent);
+            }
+        }
+
+        List<S2CRosterSnapshotPacket.RosterEntry> entries = new ArrayList<>();
+        if (apiMode || !config.extraApiProfiles.isEmpty()) {
+            List<LlmApiProfile> allProfiles = config.allApiProfiles();
+            for (int i = 0; i < allProfiles.size(); i++) {
+                LlmApiProfile profile = allProfiles.get(i);
+                boolean isPrimary = (i == 0);
+                CompanionAgent live = liveBySlot.get(profile.id);
+                AiGirlPersona resolvedPersona = AiGirlPersonaResolver.resolveProfile(profile);
+                if (!resolvedPersona.isCore3d()) {
+                    resolvedPersona = AiGirlPersona.OPENAI;
+                }
+                String customName = CompanionRosterStore.getCustomName(profile.id);
+                String displayName = live != null
+                        ? live.asEntity().getName().getString()
+                        : (!customName.isBlank() ? customName : resolvedPersona.defaultNameZh());
+                String prompt = isPrimary ? safe(config.systemPrompt) : safe(profile.systemPrompt);
+
+                entries.add(buildEntry(
+                        profile.id,
+                        isPrimary,
+                        profile.enabled,
+                        profile.isUsable(),
+                        live,
+                        player,
+                        displayName,
+                        customName,
+                        resolvedPersona.id(),
+                        safe(profile.model),
+                        prompt));
+            }
+        } else {
+            // Offline maid roster
+            for (AiGirlPersona maid : config.resolvedOfflineMaids()) {
+                CompanionAgent live = null;
+                for (CompanionAgent candidate : liveMaids) {
+                    if (candidate.persona() == maid) {
+                        live = candidate;
+                        break;
+                    }
+                }
+                entries.add(buildEntry(
+                        "maid:" + maid.id(),
+                        false,
+                        true,
+                        true,
+                        live,
+                        player,
+                        live != null ? live.asEntity().getName().getString() : maid.defaultNameZh(),
+                        "",
+                        maid.id(),
+                        "离线灵侍",
+                        ""));
+            }
+        }
+
+        return new S2CRosterSnapshotPacket(
+                openScreen,
+                editable,
+                apiMode,
+                hasPrimaryApi,
+                primaryModelSummary,
+                safe(feedback),
+                entries);
+    }
+
+    private static S2CRosterSnapshotPacket.RosterEntry buildEntry(
+            String slotId,
+            boolean isPrimary,
+            boolean enabled,
+            boolean usable,
+            CompanionAgent live,
+            ServerPlayer owner,
+            String displayName,
+            String customName,
+            String personaId,
+            String model,
+            String prompt) {
+        boolean spawned = live != null;
+        boolean sameDim = false;
+        int entityId = -1;
+        String dimId = "";
+        int dist = -1;
+        float hp = 0.0f;
+        float maxHp = 20.0f;
+        String task = enabled ? (usable ? "未召唤" : "API未就绪") : "休眠中";
+        String realm = "未初始化";
+
+        if (live != null) {
+            LivingEntity actor = live.asEntity();
+            sameDim = actor.level() == owner.serverLevel();
+            entityId = actor.getId();
+            dimId = actor.level().dimension().location().toString();
+            dist = sameDim ? Math.round(actor.distanceTo(owner)) : -1;
+            hp = actor.getHealth();
+            maxHp = actor.getMaxHealth();
+            String statusText = live.taskStatusText();
+            task = (statusText != null && !statusText.isBlank())
+                    ? statusText
+                    : formatActionLabel(live.action().type());
+            if (actor instanceof AiPlayerEntity ap) {
+                realm = CultivationCapability.get((Player) ap)
+                        .map(CultivationCompanionGuards::formatRealmSummary)
+                        .orElse("凡人");
+            } else if (actor instanceof AiCompanionEntity) {
+                realm = "离线灵侍";
+            }
+        }
+        return new S2CRosterSnapshotPacket.RosterEntry(
+                slotId,
+                isPrimary,
+                enabled,
+                usable,
+                spawned,
+                sameDim,
+                entityId,
+                displayName,
+                customName,
+                personaId,
+                model,
+                prompt,
+                dimId,
+                dist,
+                hp,
+                maxHp,
+                task,
+                realm);
+    }
+
+    private static CompanionAgent resolveSpecificCompanion(
+            List<CompanionAgent> owned, String slotId, int targetEntityId) {
+        if (slotId != null && !slotId.isBlank()) {
+            if (slotId.startsWith("maid:")) {
+                String maidId = slotId.substring("maid:".length());
+                for (CompanionAgent c : owned) {
+                    if (!c.isPlayerAgent() && c.persona().id().equalsIgnoreCase(maidId)) {
+                        return c;
+                    }
+                }
+            } else {
+                for (CompanionAgent c : owned) {
+                    if (slotId.equals(c.apiSlotId())) {
+                        return c;
+                    }
+                }
+            }
+        }
+        if (targetEntityId >= 0) {
+            for (CompanionAgent c : owned) {
+                if (c.asEntity().getId() == targetEntityId) {
+                    return c;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static AiCompanionConfig loadWorldConfig(MinecraftServer server) {
+        return AiCompanionMod.configStore()
+                .loadWorldConfig(server.getWorldPath(LevelResource.ROOT))
+                .copy()
+                .sanitize();
+    }
+
+    private static LlmApiProfile findUsableTemplateProfile(AiCompanionConfig config) {
+        LlmApiProfile primary = config.primaryApiProfile();
+        if (primary.isUsable()) {
+            return primary;
+        }
+        for (LlmApiProfile p : config.usableApiProfiles()) {
+            if (p != null && p.isUsable()) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private static String allocateNextSlotId(AiCompanionConfig config) {
+        Set<String> used = new HashSet<>();
+        used.add("api-1");
+        for (LlmApiProfile extra : config.extraApiProfiles) {
+            if (extra != null && extra.id != null) {
+                used.add(extra.id);
+            }
+        }
+        int n = 2;
+        while (!used.add("api-" + n)) {
+            n++;
+        }
+        return "api-" + n;
+    }
+
+    private static AiGirlPersona resolveCore3dPersona(String personaId, AiGirlPersona fallback) {
+        if (personaId == null || personaId.isBlank()) {
+            return fallback;
+        }
+        AiGirlPersona p = AiGirlPersona.byId(personaId.strip());
+        return p.isCore3d() && p.id().equalsIgnoreCase(personaId.strip()) ? p : fallback;
+    }
+
+    private static String resolveDisplayName(LlmApiProfile profile, boolean zh) {
+        String custom = CompanionRosterStore.getCustomName(profile.id);
+        if (!custom.isBlank()) {
+            return custom;
+        }
+        AiGirlPersona p = AiGirlPersonaResolver.resolveProfile(profile);
+        return (p.isCore3d() ? p : AiGirlPersona.OPENAI).defaultName(zh);
+    }
+
+    private static String formatActionLabel(AiActionCommand.ActionType type) {
+        if (type == null) {
+            return "空闲";
+        }
+        return switch (type) {
+            case FOLLOW_PLAYER -> "跟随中";
+            case DEFEND_PLAYER -> "贴身护卫";
+            case ATTACK_HOSTILE -> "战斗中";
+            case MINE_BLOCK -> "采集中";
+            case INTERACT_BLOCK -> "修仙/交互中";
+            case WANDER_EXPLORE -> "探索中";
+            case BUILD_HOUSE -> "建造中";
+            case ORGANIZE_CHEST -> "整理箱子";
+            case REST_IDLE, CHAT_ONLY -> "待命";
+            default -> type.name().toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static String shortHost(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            return "未配置";
+        }
+        String s = baseUrl.replaceFirst("^https?://", "");
+        int slash = s.indexOf('/');
+        return slash > 0 ? s.substring(0, slash) : s;
+    }
+
+    private static String cleanShort(String s, int maxLen) {
+        if (s == null) {
+            return "";
+        }
+        String trimmed = s.strip();
+        return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+    }
+
+    private static String safe(String s) {
+        return s == null ? "" : s;
+    }
+}

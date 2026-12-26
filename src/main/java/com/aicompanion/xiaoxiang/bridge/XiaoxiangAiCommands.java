@@ -1,0 +1,139 @@
+package com.aicompanion.xiaoxiang.bridge;
+
+import com.aicompanion.entity.AiCompanionEntity;
+import com.aicompanion.entity.AiPlayerEntity;
+import com.aicompanion.entity.CompanionAgent;
+import com.aicompanion.llm.AiActionCommand;
+import com.aicompanion.xiaoxiang.roster.CompanionRosterService;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.xiaoxiang.cultivation.block.formation.DomeShellScheduler;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+
+/**
+ * Convenience commands under /xxai for inspecting AI cultivation status,
+ * directly triggering cultivation actions, and auditing orphan formation barriers.
+ */
+public final class XiaoxiangAiCommands {
+    private XiaoxiangAiCommands() {
+    }
+
+    @SubscribeEvent
+    public static void onRegisterCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(
+                Commands.literal("xxai")
+                        .then(Commands.literal("status").executes(ctx -> {
+                            ServerPlayer player = ctx.getSource().getPlayerOrException();
+                            List<CompanionAgent> companions = CultivationCompanionGuards.findAllOwnedCompanions(
+                                    player.getServer(), player.getUUID());
+                            if (companions.isEmpty()) {
+                                player.sendSystemMessage(Component.literal("[AI修仙桥接] 当前没有已召唤的AI伙伴。可按 F6 打开对话窗或 /aicompanion spawn 召唤。").withStyle(ChatFormatting.YELLOW));
+                                return 1;
+                            }
+                            for (CompanionAgent c : companions) {
+                                String dim = c.asEntity().level().dimension().location().toString();
+                                boolean sameDim = c.asEntity().level() == player.serverLevel();
+                                player.sendSystemMessage(Component.literal("=== " + c.asEntity().getName().getString()
+                                        + " [" + dim + (sameDim ? "" : " - 跨维度，可用 /xxai recall 召回") + "] ===")
+                                        .withStyle(sameDim ? ChatFormatting.GOLD : ChatFormatting.YELLOW));
+                                for (String line : XiaoxiangSensoryBridge.collectCultivationLines(c, true)) {
+                                    player.sendSystemMessage(Component.literal("  " + line).withStyle(ChatFormatting.AQUA));
+                                }
+                            }
+                            return 1;
+                        }))
+                        .then(Commands.literal("recall").executes(ctx -> recallAll(ctx.getSource().getPlayerOrException())))
+                        .then(Commands.literal("tp")
+                                .executes(ctx -> recallAll(ctx.getSource().getPlayerOrException()))
+                                .then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    String query = StringArgumentType.getString(ctx, "name").strip().toLowerCase(Locale.ROOT);
+                                    List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(
+                                            player.getServer(), player.getUUID());
+                                    for (CompanionAgent c : all) {
+                                        if (c.asEntity().getName().getString().toLowerCase(Locale.ROOT).contains(query)) {
+                                            boolean ok = CultivationCompanionGuards.recallSingleCompanion(player, c, 0);
+                                            player.sendSystemMessage(Component.literal(ok
+                                                    ? "[AI伙伴] 已将「" + c.asEntity().getName().getString() + "」直接传送到你身边！"
+                                                    : "[AI伙伴] 传送失败，请检查当前位置。")
+                                                    .withStyle(ok ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+                                            return ok ? 1 : 0;
+                                        }
+                                    }
+                                    player.sendSystemMessage(Component.literal("[AI伙伴] 未找到名称包含「" + query + "」的在线伙伴。")
+                                            .withStyle(ChatFormatting.YELLOW));
+                                    return 0;
+                                })))
+                        .then(Commands.literal("roster").executes(ctx -> {
+                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, "");
+                            return 1;
+                        }))
+                        .then(Commands.literal("ui").executes(ctx -> {
+                            CompanionRosterService.sendRosterSnapshot(ctx.getSource().getPlayerOrException(), true, "");
+                            return 1;
+                        }))
+                        .then(Commands.literal("cmd")
+                                .then(Commands.argument("action", StringArgumentType.greedyString()).executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    String raw = StringArgumentType.getString(ctx, "action").strip();
+                                    String target = raw.startsWith("xx:") ? raw : "xx:" + raw;
+                                    List<CompanionAgent> companions = findOwnedCompanions(player);
+                                    if (companions.isEmpty()) {
+                                        player.sendSystemMessage(Component.literal("[AI修仙桥接] 未找到已召唤的AI伙伴。").withStyle(ChatFormatting.RED));
+                                        return 0;
+                                    }
+                                    for (CompanionAgent c : companions) {
+                                        c.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, target));
+                                    }
+                                    player.sendSystemMessage(Component.literal("[AI修仙桥接] 已向 " + companions.size() + " 位伙伴下达指令：" + target).withStyle(ChatFormatting.GREEN));
+                                    return 1;
+                                })))
+                        .then(Commands.literal("purgebarriers")
+                                .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), 64))
+                                .then(Commands.argument("radius", IntegerArgumentType.integer(4, 256))
+                                        .executes(ctx -> purgeBarriers(ctx.getSource().getPlayerOrException(), IntegerArgumentType.getInteger(ctx, "radius")))))
+        );
+    }
+
+    private static int recallAll(ServerPlayer player) {
+        int moved = CultivationCompanionGuards.recallCompanionsToOwner(player);
+        if (moved > 0) {
+            player.sendSystemMessage(Component.literal("[AI伙伴] 已将 " + moved + " 位伙伴直接传送到你身边！").withStyle(ChatFormatting.GREEN));
+            return moved;
+        }
+        player.sendSystemMessage(Component.literal("[AI伙伴] 当前没有可召回的在线伙伴，可按 F6 点「人员管理」或输入 /aicompanion spawn。").withStyle(ChatFormatting.YELLOW));
+        return 0;
+    }
+
+    private static int purgeBarriers(ServerPlayer player, int radius) {
+        ServerLevel level = player.serverLevel();
+        DomeShellScheduler.auditNear(level, player.blockPosition(), radius);
+        player.sendSystemMessage(Component.literal("[AI修仙桥接] 已触发周围 " + radius + " 格护宗大阵残留屏障清理审计。").withStyle(ChatFormatting.GREEN));
+        return 1;
+    }
+
+    private static List<CompanionAgent> findOwnedCompanions(ServerPlayer owner) {
+        List<CompanionAgent> result = new ArrayList<>();
+        ServerLevel level = owner.serverLevel();
+        for (ServerPlayer sp : level.getServer().getPlayerList().getPlayers()) {
+            if (sp instanceof AiPlayerEntity ap && owner.getUUID().equals(ap.ownerId()) && ap.isAlive()) {
+                result.add(ap);
+            }
+        }
+        for (AiCompanionEntity mob : level.getEntitiesOfClass(AiCompanionEntity.class, owner.getBoundingBox().inflate(64.0))) {
+            if (owner.getUUID().equals(mob.ownerId()) && mob.isAlive()) {
+                result.add(mob);
+            }
+        }
+        return result;
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.aicompanion.xiaoxiang.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "aicompanion_xiaoxiang.refmap.json",
+  "plugin": "com.aicompanion.xiaoxiang.mixin.XiaoxiangMixinPlugin",
+  "mixins": [
+    "AiSensoryCollectorMixin",
+    "MultiProtocolLlmClientMixin",
+    "OfflineRuleBrainMixin",
+    "AiActionExecutorMixin",
+    "FormationPassageMixin",
+    "PlayerReviveGuardMixin",
+    "AiGirlPersonaResolverMixin",
+    "AiCompanionManagerVisualsMixin"
+  ],
+  "client": [
+    "HudOverlayOffsetMixin",
+    "AiDialogScreenMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

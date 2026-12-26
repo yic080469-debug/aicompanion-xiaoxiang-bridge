@@ -1,0 +1,1318 @@
+package com.aicompanion.xiaoxiang.bridge;
+
+import com.aicompanion.entity.AiPlayerEntity;
+import com.aicompanion.entity.CompanionAgent;
+import com.aicompanion.llm.AiActionCommand;
+import com.aicompanion.persona.AiGirlAnimState;
+import com.aicompanion.util.AiLocale;
+import com.aicompanion.xiaoxiang.AiCompanionXiaoxiangMod;
+import com.xiaoxiang.cultivation.block.BlockVariantMatcher;
+import com.xiaoxiang.cultivation.block.TalismanTableBlockEntity;
+import com.xiaoxiang.cultivation.block.alchemy.AlchemyCoreBlockEntity;
+import com.xiaoxiang.cultivation.block.alchemy.AlchemyFurnaceStructure;
+import com.xiaoxiang.cultivation.block.formation.FormationCorePlateBlock;
+import com.xiaoxiang.cultivation.block.formation.FormationCorePlateBlockEntity;
+import com.xiaoxiang.cultivation.block.formation.FormationFlagBlock;
+import com.xiaoxiang.cultivation.block.refining.RefiningCoreBlockEntity;
+import com.xiaoxiang.cultivation.block.refining.RefiningFurnaceStructure;
+import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
+import com.xiaoxiang.cultivation.cultivation.CultivationData;
+import com.xiaoxiang.cultivation.cultivation.PhysiqueBonusHelper;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyBatchResult;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyOutcomeProfile;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyOutputCapacity;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRank;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
+import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
+import com.xiaoxiang.cultivation.cultivation.spell.Spell;
+import com.xiaoxiang.cultivation.cultivation.spell.SpellPrerequisites;
+import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanCompileResult;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanCompiler;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanDraft;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanGlyphCatalog;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanPlan;
+import com.xiaoxiang.cultivation.cultivation.talisman.TalismanUseMode;
+import com.xiaoxiang.cultivation.cultivation.technique.TechniqueBonusHelper;
+import com.xiaoxiang.cultivation.event.CapabilityEvents;
+import com.xiaoxiang.cultivation.inventory.TalismanDrawingMenu;
+import com.xiaoxiang.cultivation.item.SectTokenItem;
+import com.xiaoxiang.cultivation.item.SpiritStoneItem;
+import com.xiaoxiang.cultivation.item.talisman.TalismanBrushItem;
+import com.xiaoxiang.cultivation.network.CastSpellPacket;
+import com.xiaoxiang.cultivation.network.ExecuteAlchemyPacket;
+import com.xiaoxiang.cultivation.network.RequestBreakthroughPacket;
+import com.xiaoxiang.cultivation.registry.ModItems;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.registries.ForgeRegistries;
+
+/**
+ * Executes all "xx:..." cultivation commands routed through AiActionExecutor.interactBlock.
+ */
+public final class XiaoxiangActionHandler {
+    private static final double REACH_DIST_SQ = 16.0;
+    private static final int SEARCH_RADIUS_XZ = 16;
+    private static final int SEARCH_RADIUS_Y = 6;
+    private static final int PATH_TIMEOUT_TICKS = 360;
+
+    private static final Map<UUID, TaskState> STATES = new ConcurrentHashMap<>();
+
+    private XiaoxiangActionHandler() {
+    }
+
+    public static void onStopWork(CompanionAgent companion) {
+        if (companion == null) {
+            return;
+        }
+        STATES.remove(companion.asEntity().getUUID());
+        if (companion instanceof AiPlayerEntity aiPlayer) {
+            CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+                if (data.isMeditating()) {
+                    data.setMeditating(false);
+                    CapabilityEvents.syncToClient(aiPlayer);
+                }
+            });
+        }
+    }
+
+    public static void handleError(CompanionAgent companion, Throwable error, Runnable finish) {
+        AiCompanionXiaoxiangMod.LOGGER.warn("[AI Companion x Xiaoxiang] Cultivation action error", error);
+        if (companion != null) {
+            boolean zh = companion.prefersChinese();
+            companion.showSpeechBubble(AiLocale.tr(zh, "修仙操作遇到了一点灵力波动，我先收功歇会儿～", "Cultivation action hit a snag, pausing for now."), 120);
+            companion.setTaskStatusText("");
+        }
+        if (finish != null) {
+            finish.run();
+        }
+    }
+
+    public static void tick(
+            CompanionAgent companion,
+            AiActionCommand command,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        String raw = command.target() == null ? "" : command.target().strip();
+        String body = raw.startsWith("xx:") ? raw.substring(3).strip() : raw;
+        int colon = body.indexOf(':');
+        String verb = (colon >= 0 ? body.substring(0, colon) : body).toLowerCase(Locale.ROOT).strip();
+        String arg = (colon >= 0 ? body.substring(colon + 1) : "").strip();
+
+        switch (verb) {
+            case "meditate" -> handleMeditate(companion, arg, actionAge, level, owner, finish);
+            case "breakthrough" -> handleBreakthrough(companion, level, owner, finish);
+            case "refine", "alchemy" -> handleRefine(companion, arg, actionAge, level, owner, finish);
+            case "talisman" -> handleTalisman(companion, arg, actionAge, level, owner, finish);
+            case "formation" -> handleFormation(companion, arg, actionAge, level, owner, finish);
+            case "pill" -> handlePill(companion, arg, level, owner, finish);
+            case "spell" -> handleSpell(companion, arg, level, owner, finish);
+            case "autobuild" -> handleAutoBuild(companion, arg, actionAge, level, owner, finish);
+            case "inspect", "status" -> handleInspect(companion, level, owner, finish);
+            default -> {
+                say(companion, AiLocale.tr(companion.prefersChinese(), "未知的修仙指令：" + raw, "Unknown cultivation command: " + raw), 100);
+                companion.setTaskStatusText("");
+                finish.run();
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Meditation
+    // -------------------------------------------------------------------------
+    private static void handleMeditate(
+            CompanionAgent companion,
+            String arg,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        if (!(companion instanceof AiPlayerEntity aiPlayer)) {
+            say(companion, AiLocale.tr(zh, "离线灵侍形态无法直接打坐修炼，接入大模型API后我就能和你一起打坐突破啦！", "Offline maid mode can't meditate directly; connect an LLM API to cultivate together!"), 150);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        CultivationCompanionGuards.ensureOriginInitialized(aiPlayer);
+        CultivationData data = CultivationCapability.get((Player) aiPlayer).orElse(null);
+        if (data == null) {
+            finish.run();
+            return;
+        }
+        if ("stop".equalsIgnoreCase(arg)) {
+            if (data.isMeditating()) {
+                data.setMeditating(false);
+                CapabilityEvents.syncToClient(aiPlayer);
+            }
+            aiPlayer.setAnimState(AiGirlAnimState.IDLE);
+            say(companion, AiLocale.tr(zh, "已收功停止打坐。", "Stopped meditating."), 100);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        // Self-defense safety check: stop meditating if a hostile monster is right next to us
+        if (actionAge % 20 == 0) {
+            List<Monster> nearbyThreats = level.getEntitiesOfClass(
+                    Monster.class,
+                    aiPlayer.getBoundingBox().inflate(4.5),
+                    m -> m.isAlive() && aiPlayer.hasLineOfSight(m));
+            if (!nearbyThreats.isEmpty()) {
+                data.setMeditating(false);
+                CapabilityEvents.syncToClient(aiPlayer);
+                say(companion, AiLocale.tr(zh, "附近有敌袭，我先收功迎敌！", "Hostile nearby! Ending meditation to defend!"), 120);
+                companion.interruptWith(AiActionCommand.of(AiActionCommand.ActionType.DEFEND_PLAYER));
+                return;
+            }
+        }
+
+        aiPlayer.stopMoving();
+        if (!data.isMeditating()) {
+            data.setMeditating(true);
+            CapabilityEvents.syncToClient(aiPlayer);
+            aiPlayer.setAnimState(AiGirlAnimState.SITTING);
+            say(companion, AiLocale.tr(zh, "正在盘膝打坐修炼中，有事随时叫我～", "Meditating and absorbing qi—call me anytime!"), 120);
+        }
+
+        if (actionAge % 40 == 0) {
+            String realm = CultivationCompanionGuards.formatRealmSummary(data);
+            long maxProg = Math.max(1L, data.getMaxCultivation());
+            int pct = (int) Math.min(100L, (data.getCultivationProgress() * 100L) / maxProg);
+            companion.setTaskStatusText(AiLocale.tr(zh,
+                    "打坐修炼 · " + realm + " " + pct + "%",
+                    "Meditating · " + realm + " " + pct + "%"));
+            level.sendParticles(ParticleTypes.ENCHANT, aiPlayer.getX(), aiPlayer.getY() + 1.1, aiPlayer.getZ(), 4, 0.35, 0.25, 0.35, 0.02);
+
+            TaskState st = stateOf(companion);
+            if (data.canBreakthrough() && !st.notifiedBreakthrough) {
+                st.notifiedBreakthrough = true;
+                say(companion, AiLocale.tr(zh, "我修为已经圆满啦，随时可以尝试突破！", "My cultivation progress is full—ready for breakthrough!"), 160);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Breakthrough
+    // -------------------------------------------------------------------------
+    private static void handleBreakthrough(
+            CompanionAgent companion,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        if (!(companion instanceof AiPlayerEntity aiPlayer)) {
+            say(companion, AiLocale.tr(zh, "离线灵侍形态无法渡劫突破，接入大模型API后就可以一起破境啦！", "Offline maid mode can't break through; connect an LLM API first!"), 150);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        CultivationCompanionGuards.ensureOriginInitialized(aiPlayer);
+        CultivationData data = CultivationCapability.get((Player) aiPlayer).orElse(null);
+        if (data == null) {
+            finish.run();
+            return;
+        }
+        if (data.isMeditating()) {
+            data.setMeditating(false);
+        }
+        if (!data.canBreakthrough()) {
+            long maxProg = Math.max(1L, data.getMaxCultivation());
+            int pct = (int) Math.min(100L, (data.getCultivationProgress() * 100L) / maxProg);
+            say(companion, AiLocale.tr(zh,
+                    "修为还差一点（" + pct + "%），再打坐或服丹积累些修为就能突破了！",
+                    "Not ready to break through yet (" + pct + "% progress)."), 150);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        String before = CultivationCompanionGuards.formatRealmSummary(data);
+        RequestBreakthroughPacket.handleServerForGameTest(aiPlayer, new RequestBreakthroughPacket());
+        String after = CultivationCompanionGuards.formatRealmSummary(data);
+        if (!before.equals(after)) {
+            say(companion, AiLocale.tr(zh, "突破成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Now at " + after + "!"), 180);
+            companion.triggerHappy(80);
+        } else if (data.isInTribulation()) {
+            say(companion, AiLocale.tr(zh, "天劫降临，我正在渡劫！", "Tribulation has begun!"), 180);
+        } else {
+            say(companion, AiLocale.tr(zh, "已发起突破尝试（当前" + after + "，如缺少突破丹或破境材料请先给我一些哦）", "Breakthrough attempted (currently " + after + "; may need breakthrough pills or materials)."), 160);
+        }
+        CapabilityEvents.syncToClient(aiPlayer);
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Alchemy Furnace
+    // -------------------------------------------------------------------------
+    private static void handleRefine(
+            CompanionAgent companion,
+            String arg,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        TaskState st = stateOf(companion);
+        if (st.targetPos == null) {
+            st.targetPos = findNearestBlockEntity(level, companion, AlchemyCoreBlockEntity.class);
+            if (st.targetPos == null) {
+                say(companion, AiLocale.tr(zh, "附近 16 格内没找到炼丹核心，请先放好丹炉或带我过去！", "No Alchemy Core found within 16 blocks!"), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+        BlockEntity be = level.getBlockEntity(st.targetPos);
+        if (!(be instanceof AlchemyCoreBlockEntity core)) {
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往炼丹炉…" : "Walking to Alchemy Furnace…", finish)) {
+            return;
+        }
+
+        // Complete furnace structure first if incomplete
+        if (!AlchemyFurnaceStructure.isComplete(level, st.targetPos)) {
+            int placed = tryAutoCompleteFurnace(companion, level, st.targetPos, true);
+            if (!AlchemyFurnaceStructure.isComplete(level, st.targetPos)) {
+                say(companion, AiLocale.tr(zh,
+                        placed > 0 ? "我补了" + placed + "块丹炉方块，但背包材料还不够搭完炼丹炉。" : "这座炼丹炉结构还不完整，需要补齐外围方块后才能炼丹。",
+                        "The Alchemy Furnace structure is incomplete."), 160);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+
+        // Always collect finished output pills first
+        int collected = collectAlchemyOutputs(companion, core);
+        if ("collect".equalsIgnoreCase(arg)) {
+            say(companion, AiLocale.tr(zh,
+                    collected > 0 ? "已从丹炉取出 " + collected + " 颗成品丹药！" : "丹炉出丹格里暂时没有成品丹药。",
+                    collected > 0 ? "Collected " + collected + " pills from the furnace!" : "No finished pills in the furnace."), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        if (core.isCrafting()) {
+            int total = Math.max(1, core.getCraftingTotalTicks());
+            int pct = Math.min(100, (core.getCraftingTicks() * 100) / total);
+            say(companion, AiLocale.tr(zh,
+                    "丹炉正在炼制中（进度 " + pct + "%）" + (collected > 0 ? "，顺手收了 " + collected + " 颗丹药！" : "，稍等成丹！"),
+                    "Furnace is crafting (" + pct + "%)."), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        // Supply spirit stones if furnace Qi is low
+        long addedQi = supplySpiritStonesToAlchemy(companion, core, 500L);
+
+        SimpleContainer io = core.getIoContainer();
+        AlchemyRecipe recipe = findMatchingInputRecipe(level, io);
+        if (recipe == null) {
+            recipe = chooseAlchemyRecipeFromBag(level, companion, arg);
+            if (recipe == null) {
+                say(companion, AiLocale.tr(zh,
+                        (collected > 0 ? "先取出了 " + collected + " 颗丹药。" : "")
+                                + (arg.isEmpty() ? "我背包和丹炉里的药材暂时凑不齐任何丹方，可以丢些灵草给我！" : "找不到或药材不足以炼制「" + arg + "」，请给我对应药材！"),
+                        "Missing ingredients in bag/furnace for alchemy."), 160);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+            if (!loadIngredientsIntoFurnace(companion, io, recipe)) {
+                say(companion, AiLocale.tr(zh, "药材放进丹炉失败（输入槽位可能已有其他材料）。", "Could not load ingredients into furnace input slots."), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+
+        // Top up Qi specifically for the chosen recipe
+        if (core.getCurrentQi() < recipe.qiCostPerPill()) {
+            addedQi += supplySpiritStonesToAlchemy(companion, core, recipe.qiCostPerPill() * 2L);
+        }
+
+        Player actorPlayer = companion instanceof AiPlayerEntity ap ? ap : owner;
+        double qiMult = PhysiqueBonusHelper.alchemyQiCostMultiplier(actorPlayer);
+        long effectiveQi = qiMult <= 0.0 ? core.getCurrentQi() : (long) Math.floor((double) core.getCurrentQi() / qiMult);
+        int pillCount = recipe.countPossiblePills(io, effectiveQi, 6);
+        if (pillCount <= 0) {
+            say(companion, AiLocale.tr(zh,
+                    "丹炉灵气不足（当前 " + core.getCurrentQi() + "，单颗需 " + recipe.qiCostPerPill() + "），给我点灵石就能开炉！",
+                    "Furnace Qi is too low (" + core.getCurrentQi() + ", need " + recipe.qiCostPerPill() + ")."), 160);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        if (!AlchemyOutputCapacity.canFitAnyOutcome(io, 6, 6, recipe, pillCount)) {
+            say(companion, AiLocale.tr(zh, "丹炉输出槽已满，请先清空出丹格！", "Furnace output slots are full!"), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        AlchemyRank rank = CultivationCapability.get(actorPlayer).map(CultivationData::getAlchemyRank).orElse(AlchemyRank.APPRENTICE);
+        double techBonus = TechniqueBonusHelper.alchemyTierUpChance(actorPlayer);
+        double physiqueBonus = PhysiqueBonusHelper.alchemySuccessChanceBonus(actorPlayer);
+        AlchemyOutcomeProfile profile = AlchemyOutcomeProfile.forRecipe(recipe, rank, techBonus, physiqueBonus);
+        AlchemyBatchResult batch = profile.rollBatch(pillCount, level.random);
+        long qiCost = ExecuteAlchemyPacket.calculateQiCost(recipe.qiCostPerPill(), pillCount, qiMult);
+
+        if (core.tryBeginCrafting(recipe, pillCount, batch, qiCost, actorPlayer.getUUID(), 0.0)) {
+            companion.swingAgentHand(InteractionHand.MAIN_HAND);
+            companion.triggerHappy(60);
+            level.sendParticles(ParticleTypes.FLAME, st.targetPos.getX() + 0.5, st.targetPos.getY() + 1.0, st.targetPos.getZ() + 0.5, 16, 0.4, 0.3, 0.4, 0.03);
+            say(companion, AiLocale.tr(zh,
+                    "已开炉炼制「" + recipe.displayName().getString() + "」×" + pillCount
+                            + (addedQi > 0 ? "（已补灵气 " + addedQi + "）" : "") + "！",
+                    "Started refining " + recipe.displayName().getString() + " x" + pillCount + "!"), 160);
+        } else {
+            say(companion, AiLocale.tr(zh, "开炉未能启动，请检查丹炉灵气与药材。", "Failed to start refining."), 140);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Talisman Drawing
+    // -------------------------------------------------------------------------
+    private static void handleTalisman(
+            CompanionAgent companion,
+            String arg,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        if (!(companion instanceof AiPlayerEntity aiPlayer)) {
+            say(companion, AiLocale.tr(zh, "画符需要消耗修仙者自身灵气，请接入大模型API开启修仙道友形态！", "Talisman drawing requires a cultivator player agent (LLM API mode)."), 150);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        TaskState st = stateOf(companion);
+        if (st.targetPos == null) {
+            st.targetPos = findNearestBlockEntity(level, companion, TalismanTableBlockEntity.class);
+            if (st.targetPos == null) {
+                say(companion, AiLocale.tr(zh, "附近 16 格内没找到画符台！", "No Talisman Table found within 16 blocks!"), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+        BlockEntity be = level.getBlockEntity(st.targetPos);
+        if (!(be instanceof TalismanTableBlockEntity table)) {
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往画符台…" : "Walking to Talisman Table…", finish)) {
+            return;
+        }
+
+        // Deposit paper, cinnabar, and brush from companion bag into table if needed
+        depositTalismanMaterials(aiPlayer, table);
+        if (table.paperCount() <= 0 || table.cinnabarCount() <= 0 || table.getBrushStack().isEmpty()) {
+            say(companion, AiLocale.tr(zh,
+                    "画符台缺材料（符纸:" + table.paperCount() + " 朱砂:" + table.cinnabarCount()
+                            + " 符笔:" + (table.getBrushStack().isEmpty() ? "缺" : "有") + "），请先放材料或丢给我！",
+                    "Talisman table is missing materials (paper/cinnabar/brush)."), 160);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        ResourceLocation glyph = resolveTalismanGlyph(arg);
+        TalismanUseMode mode = TalismanUseMode.ACTIVE;
+        List<ResourceLocation> glyphs = List.of(glyph);
+        TalismanCompileResult compiled = TalismanCompiler.compile(TalismanPlan.current(mode, glyphs));
+        if (!compiled.isSuccess()) {
+            glyph = TalismanGlyphCatalog.FIREBALL;
+            glyphs = List.of(glyph);
+        }
+
+        table.setDraft(TalismanDraft.of(mode, glyphs));
+        long nonce = Math.max(1L, level.getGameTime() ^ aiPlayer.getUUID().getLeastSignificantBits());
+        AbstractContainerMenu prev = aiPlayer.containerMenu;
+        boolean ok = false;
+        try {
+            TalismanDrawingMenu menu = new TalismanDrawingMenu(0, aiPlayer.getInventory(), table, nonce);
+            aiPlayer.containerMenu = menu;
+            ok = menu.tryComplete(aiPlayer, mode, glyphs, menu.revision(), nonce, false, "");
+        } finally {
+            aiPlayer.containerMenu = prev;
+        }
+
+        if (ok) {
+            companion.swingAgentHand(InteractionHand.MAIN_HAND);
+            companion.triggerHappy(60);
+            level.sendParticles(ParticleTypes.ENCHANT, st.targetPos.getX() + 0.5, st.targetPos.getY() + 1.0, st.targetPos.getZ() + 0.5, 16, 0.35, 0.3, 0.35, 0.03);
+            say(companion, AiLocale.tr(zh, "符成！已绘制一张「" + glyphLabel(glyph) + "」放入背包！", "Crafted a " + glyph.getPath() + " talisman!"), 160);
+        } else {
+            say(companion, AiLocale.tr(zh, "此次绘符未能成符（可能是灵气不足、符纹感悟未解锁或背包已满）。", "Could not complete talisman (check qi, rune insight, or bag space)."), 160);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Formation Management
+    // -------------------------------------------------------------------------
+    private static void handleFormation(
+            CompanionAgent companion,
+            String arg,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        String sub = arg.isEmpty() ? "inspect" : arg.toLowerCase(Locale.ROOT).strip();
+        TaskState st = stateOf(companion);
+
+        if ("setup".equals(sub)) {
+            BlockPos existing = findNearestBlockEntity(level, companion, FormationCorePlateBlockEntity.class);
+            if (existing == null) {
+                existing = tryPlaceFormationPlate(companion, level);
+                if (existing == null) {
+                    say(companion, AiLocale.tr(zh, "附近没有阵盘，我背包里也没有阵盘可以放置！", "No formation plate nearby or in my bag!"), 150);
+                    companion.setTaskStatusText("");
+                    finish.run();
+                    return;
+                }
+            }
+            st.targetPos = existing;
+            if (!approachBlock(companion, st.targetPos, actionAge, zh ? "布置阵法中…" : "Setting up formation…", finish)) {
+                return;
+            }
+            BlockEntity be = level.getBlockEntity(st.targetPos);
+            if (be instanceof FormationCorePlateBlockEntity plate) {
+                if (plate.getCustomName().isBlank()) {
+                    plate.setCustomName(owner.getGameProfile().getName() + "之阵");
+                }
+                int placedFlags = placeAndLinkFlagsFromBag(companion, level, plate);
+                int linkedExisting = linkNearbyFlags(level, plate);
+                long qi = supplySpiritStonesToFormation(companion, plate, 1000L);
+                say(companion, AiLocale.tr(zh,
+                        "阵法布置完成：新插阵旗 " + placedFlags + " 面、连接阵旗 " + (placedFlags + linkedExisting)
+                                + " 面" + (qi > 0 ? "、注入灵气 " + qi : "") + "。说「开阵」即可启动！",
+                        "Formation setup complete: placed " + placedFlags + " flags, linked " + (placedFlags + linkedExisting) + "."), 180);
+            }
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        if (st.targetPos == null) {
+            st.targetPos = findNearestBlockEntity(level, companion, FormationCorePlateBlockEntity.class);
+            if (st.targetPos == null) {
+                say(companion, AiLocale.tr(zh, "附近 16 格内没有找到阵盘！", "No Formation Core Plate found within 16 blocks!"), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+        BlockEntity be = level.getBlockEntity(st.targetPos);
+        if (!(be instanceof FormationCorePlateBlockEntity plate)) {
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往阵盘…" : "Walking to Formation Plate…", finish)) {
+            return;
+        }
+
+        switch (sub) {
+            case "off", "stop", "deactivate" -> {
+                if (!plate.isActivated()) {
+                    say(companion, AiLocale.tr(zh, "这个阵盘本来就是关闭状态。", "This formation plate is already inactive."), 120);
+                } else {
+                    plate.deactivate();
+                    companion.swingAgentHand(InteractionHand.MAIN_HAND);
+                    say(companion, AiLocale.tr(zh, "已安全关闭阵法并撤除屏障！", "Formation safely deactivated!"), 150);
+                }
+            }
+            case "supply", "charge" -> {
+                long added = supplySpiritStonesToFormation(companion, plate, 5000L);
+                say(companion, AiLocale.tr(zh,
+                        added > 0 ? "已向阵盘注入灵气 " + added + "（当前 " + plate.getCurrentQi() + "）！" : "背包里没有灵石，或者阵盘灵气已满啦！",
+                        added > 0 ? "Supplied " + added + " qi to the formation plate!" : "No spirit stones in bag or plate is full."), 150);
+            }
+            case "bind", "token" -> {
+                if (plate.getCustomName().isBlank()) {
+                    plate.setCustomName(owner.getGameProfile().getName() + "护宗大阵");
+                }
+                ItemStack token = findSectToken(companion, owner);
+                if (token.isEmpty()) {
+                    say(companion, AiLocale.tr(zh, "我背包和你手里都没找到宗门令牌，请先拿一块宗门令牌！", "No Sect Token found in my bag or your hands!"), 150);
+                } else {
+                    SectTokenItem.linkToCore(token, level, st.targetPos, plate.getCustomName(), owner.getGameProfile().getName(), false);
+                    companion.swingAgentHand(InteractionHand.MAIN_HAND);
+                    say(companion, AiLocale.tr(zh, "已将宗门令牌绑定到阵盘「" + plate.getCustomName() + "」（持有人：" + owner.getGameProfile().getName() + "）！", "Linked Sect Token to " + plate.getCustomName() + "!"), 160);
+                }
+            }
+            case "on", "start", "activate" -> {
+                if (plate.isActivated()) {
+                    say(companion, AiLocale.tr(zh, "阵法已经处于开启状态啦！", "The formation is already active!"), 120);
+                } else {
+                    if (plate.getCustomName().isBlank()) {
+                        plate.setCustomName(owner.getGameProfile().getName() + "护宗大阵");
+                    }
+                    linkNearbyFlags(level, plate);
+                    if (plate.getCurrentQi() <= 0L) {
+                        supplySpiritStonesToFormation(companion, plate, 1000L);
+                    }
+                    // CRITICAL SAFETY: Always pass human owner so owner is activationOwner and NEVER locked out!
+                    FormationCorePlateBlockEntity.ActivationResult result = plate.tryActivate(owner);
+                    String kind = result.kind().name();
+                    if ("SUCCESS".equals(kind)) {
+                        companion.swingAgentHand(InteractionHand.MAIN_HAND);
+                        companion.triggerHappy(60);
+                        level.sendParticles(ParticleTypes.HAPPY_VILLAGER, st.targetPos.getX() + 0.5, st.targetPos.getY() + 0.8, st.targetPos.getZ() + 0.5, 16, 0.5, 0.3, 0.5, 0.03);
+                        say(companion, AiLocale.tr(zh,
+                                "阵法已开启（阵主已设为 " + owner.getGameProfile().getName() + "，你和我都能自由进出）！",
+                                "Formation activated with " + owner.getGameProfile().getName() + " as owner!"), 180);
+                    } else if ("NO_QI".equals(kind)) {
+                        say(companion, AiLocale.tr(zh, "阵盘灵气不足，给我几块灵石就能开阵！", "Formation plate has no Qi; give me spirit stones!"), 150);
+                    } else if ("NO_FLAGS".equals(kind) || "TOO_FEW_FLAGS".equals(kind)) {
+                        say(companion, AiLocale.tr(zh, "周围连接的阵旗数量不够，请多插几面阵旗！", "Not enough linked formation flags!"), 150);
+                    } else if ("CONFLICT".equals(kind)) {
+                        say(companion, AiLocale.tr(zh, "连接的阵旗类型互相冲突，请调整阵旗组合。", "Linked formation flags conflict with each other."), 150);
+                    } else {
+                        say(companion, AiLocale.tr(zh, "阵法启动失败（原因：" + kind + "）。", "Could not activate formation (" + kind + ")."), 150);
+                    }
+                }
+            }
+            default -> {
+                String name = plate.getCustomName().isBlank() ? (zh ? "未命名阵盘" : "Unnamed") : plate.getCustomName();
+                String status = plate.isActivated() ? (zh ? "已开启" : "ACTIVE") : (zh ? "未开启" : "INACTIVE");
+                String type = plate.getActiveFormation() != null ? plate.getActiveFormation().name() : "-";
+                say(companion, AiLocale.tr(zh,
+                        "阵盘「" + name + "」：" + status + "，主阵=" + type + "，灵气 " + plate.getCurrentQi() + "/" + plate.getMaxQi(),
+                        "Plate [" + name + "]: " + status + ", type=" + type + ", qi=" + plate.getCurrentQi() + "/" + plate.getMaxQi()), 180);
+            }
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Consume Pill / Spirit Stone
+    // -------------------------------------------------------------------------
+    private static void handlePill(
+            CompanionAgent companion,
+            String arg,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        if (!(companion instanceof AiPlayerEntity aiPlayer)) {
+            say(companion, AiLocale.tr(zh, "离线灵侍形态无法服用修仙丹药，接入大模型API后就能服丹修炼啦！", "Offline maid mode can't consume cultivation pills."), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        Inventory inv = aiPlayer.getInventory();
+        String query = arg.toLowerCase(Locale.ROOT).strip();
+        int bestSlot = -1;
+        int bestScore = 0;
+
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(stack.getItem());
+            if (key == null || !"xiaoxiang_cultivation".equals(key.getNamespace())) {
+                continue;
+            }
+            String path = key.getPath().toLowerCase(Locale.ROOT);
+            String display = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
+            boolean isPillOrStone = path.contains("pill") || path.contains("dan") || stack.getItem() instanceof SpiritStoneItem;
+            if (!isPillOrStone) {
+                continue;
+            }
+            int score = 10;
+            if (!query.isEmpty()) {
+                if (display.contains(query) || path.contains(query)) {
+                    score = 120;
+                } else {
+                    continue;
+                }
+            } else {
+                if (aiPlayer.getHealth() < aiPlayer.getMaxHealth() * 0.7f
+                        && (path.contains("rejuvenation") || path.contains("heal") || path.contains("huichun"))) {
+                    score = 100;
+                } else if (path.contains("qi_gathering") || path.contains("cultivation")) {
+                    score = 70;
+                } else if (stack.getItem() instanceof SpiritStoneItem) {
+                    score = 40;
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+
+        if (bestSlot < 0) {
+            say(companion, AiLocale.tr(zh,
+                    query.isEmpty() ? "我背包里暂时没有可服用的修仙丹药或灵石！" : "我背包里没找到「" + arg + "」！",
+                    "No matching pill or spirit stone found in my bag!"), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        ItemStack stack = inv.getItem(bestSlot);
+        String name = stack.getHoverName().getString();
+        ItemStack after = stack.finishUsingItem(level, aiPlayer);
+        inv.setItem(bestSlot, after);
+        CapabilityEvents.syncToClient(aiPlayer);
+        level.playSound(null, aiPlayer.getX(), aiPlayer.getY(), aiPlayer.getZ(), SoundEvents.GENERIC_EAT, SoundSource.PLAYERS, 0.8f, 1.0f);
+        say(companion, AiLocale.tr(zh, "已服下「" + name + "」，灵力充盈！", "Consumed " + name + "!"), 140);
+        companion.triggerHappy(40);
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Cast Spell
+    // -------------------------------------------------------------------------
+    private static void handleSpell(
+            CompanionAgent companion,
+            String arg,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        if (!(companion instanceof AiPlayerEntity aiPlayer)) {
+            say(companion, AiLocale.tr(zh, "离线灵侍形态无法施放修仙法术，接入大模型API后就能施法御敌啦！", "Offline maid mode can't cast cultivation spells."), 140);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        CultivationCompanionGuards.ensureOriginInitialized(aiPlayer);
+        CultivationData data = CultivationCapability.get((Player) aiPlayer).orElse(null);
+        if (data == null) {
+            finish.run();
+            return;
+        }
+        if (data.getLearnedSpells().isEmpty()) {
+            data.ensureSpellsForRealm();
+        }
+        Spell chosen = null;
+        String query = arg.toLowerCase(Locale.ROOT).strip();
+        if (!query.isEmpty()) {
+            for (String id : data.getLearnedSpells()) {
+                Spell sp = Spell.byId(id);
+                if (sp == null || sp.type() != SpellType.ACTIVE) {
+                    continue;
+                }
+                String name = sp.displayNameForRealm(data.getRealm()).getString().toLowerCase(Locale.ROOT);
+                if (name.contains(query) || sp.id().toLowerCase(Locale.ROOT).contains(query)) {
+                    chosen = sp;
+                    break;
+                }
+            }
+        }
+        if (chosen == null) {
+            chosen = XiaoxiangCombatBridge.pickCombatSpell(aiPlayer, data);
+        }
+        if (chosen == null) {
+            say(companion, AiLocale.tr(zh, "我目前还没学会可施放的主动法术，或灵气不足～", "No castable active spell learned yet, or not enough Qi!"), 150);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+
+        // Aim at nearest hostile monster if one is nearby, else cast along look direction
+        Monster nearest = level.getEntitiesOfClass(Monster.class, aiPlayer.getBoundingBox().inflate(18.0), LivingEntity::isAlive)
+                .stream()
+                .min(Comparator.comparingDouble(aiPlayer::distanceToSqr))
+                .orElse(null);
+        Vec3 dir;
+        if (nearest != null) {
+            aiPlayer.lookAtEntity(nearest);
+            dir = nearest.getEyePosition().subtract(aiPlayer.getEyePosition()).normalize();
+        } else {
+            dir = aiPlayer.getLookAngle();
+        }
+
+        if (CastSpellPacket.tryExecutePlayerActiveSpell(aiPlayer, chosen, dir)) {
+            aiPlayer.swingAgentHand(InteractionHand.MAIN_HAND);
+            say(companion, AiLocale.tr(zh, "看招！「" + chosen.displayNameForRealm(data.getRealm()).getString() + "」！", "Cast " + chosen.displayNameForRealm(data.getRealm()).getString() + "!"), 130);
+        } else {
+            say(companion, AiLocale.tr(zh, "法术「" + chosen.displayNameForRealm(data.getRealm()).getString() + "」暂时无法施放（灵气不足或冷却中）。", "Could not cast spell right now."), 140);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Auto-Build Alchemy / Refining Furnace
+    // -------------------------------------------------------------------------
+    private static void handleAutoBuild(
+            CompanionAgent companion,
+            String arg,
+            int actionAge,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        boolean preferRefining = "refining".equalsIgnoreCase(arg);
+        TaskState st = stateOf(companion);
+        if (st.targetPos == null) {
+            st.targetPos = preferRefining
+                    ? findNearestBlockEntity(level, companion, RefiningCoreBlockEntity.class)
+                    : findNearestBlockEntity(level, companion, AlchemyCoreBlockEntity.class);
+            if (st.targetPos == null) {
+                st.targetPos = preferRefining
+                        ? findNearestBlockEntity(level, companion, AlchemyCoreBlockEntity.class)
+                        : findNearestBlockEntity(level, companion, RefiningCoreBlockEntity.class);
+            }
+            if (st.targetPos == null) {
+                say(companion, AiLocale.tr(zh, "附近 16 格内没找到炼丹核心或炼器核心！", "No Alchemy or Refining Core found nearby!"), 140);
+                companion.setTaskStatusText("");
+                finish.run();
+                return;
+            }
+        }
+        BlockEntity be = level.getBlockEntity(st.targetPos);
+        boolean isAlchemy = be instanceof AlchemyCoreBlockEntity;
+        boolean isRefining = be instanceof RefiningCoreBlockEntity;
+        if (!isAlchemy && !isRefining) {
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        if (!approachBlock(companion, st.targetPos, actionAge, zh ? "前往炉芯自动搭建…" : "Walking to furnace core…", finish)) {
+            return;
+        }
+        if (isAlchemy ? AlchemyFurnaceStructure.isComplete(level, st.targetPos) : RefiningFurnaceStructure.isComplete(level, st.targetPos)) {
+            say(companion, AiLocale.tr(zh, "这座炉子已经搭建完整啦！", "This furnace is already complete!"), 120);
+        } else {
+            int placed = tryAutoCompleteFurnace(companion, level, st.targetPos, isAlchemy);
+            boolean complete = isAlchemy ? AlchemyFurnaceStructure.isComplete(level, st.targetPos) : RefiningFurnaceStructure.isComplete(level, st.targetPos);
+            if (complete) {
+                companion.triggerHappy(60);
+                level.sendParticles(ParticleTypes.HAPPY_VILLAGER, st.targetPos.getX() + 0.5, st.targetPos.getY() + 1.0, st.targetPos.getZ() + 0.5, 20, 0.8, 0.5, 0.8, 0.04);
+                say(companion, AiLocale.tr(zh, "搞定！已自动补全" + (isAlchemy ? "炼丹炉" : "炼器炉") + "（放置 " + placed + " 块）！", "Furnace auto-build complete!"), 160);
+            } else {
+                say(companion, AiLocale.tr(zh, "已放置 " + placed + " 块，背包缺少剩余搭建材料或有方块阻挡。", "Placed " + placed + " blocks, missing remaining materials or obstructed."), 160);
+            }
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Inspect Cultivation Status
+    // -------------------------------------------------------------------------
+    private static void handleInspect(
+            CompanionAgent companion,
+            ServerLevel level,
+            ServerPlayer owner,
+            Runnable finish) {
+        boolean zh = companion.prefersChinese();
+        List<String> lines = XiaoxiangSensoryBridge.collectCultivationLines(companion, zh);
+        String msg = lines.isEmpty()
+                ? AiLocale.tr(zh, "暂时读取不到修仙信息。", "Unable to read cultivation info.")
+                : String.join(" | ", lines.subList(0, Math.min(2, lines.size())));
+        say(companion, msg, 180);
+        if (owner != null) {
+            for (String line : lines) {
+                owner.sendSystemMessage(net.minecraft.network.chat.Component.literal("[" + companion.asEntity().getName().getString() + "] " + line));
+            }
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+    private static boolean approachBlock(
+            CompanionAgent companion,
+            BlockPos target,
+            int actionAge,
+            String statusText,
+            Runnable finish) {
+        companion.setTaskStatusText(statusText);
+        Vec3 center = Vec3.atCenterOf(target);
+        companion.lookAtPos(center.x, center.y, center.z);
+        if (companion.asEntity().getEyePosition().distanceToSqr(center) <= REACH_DIST_SQ) {
+            companion.stopMoving();
+            return true;
+        }
+        if (actionAge > PATH_TIMEOUT_TICKS) {
+            say(companion, AiLocale.tr(companion.prefersChinese(), "走不到目标位置，路径可能被挡住了。", "Couldn't reach the target block."), 130);
+            companion.setTaskStatusText("");
+            finish.run();
+            return false;
+        }
+        if (actionAge % 10 == 0) {
+            companion.moveToward(center.x, target.getY(), center.z, 1.05);
+        }
+        return false;
+    }
+
+    private static <T extends BlockEntity> BlockPos findNearestBlockEntity(
+            ServerLevel level,
+            CompanionAgent companion,
+            Class<T> type) {
+        BlockPos pointed = companion.pointedBlockPos();
+        if (pointed != null && level.isLoaded(pointed) && type.isInstance(level.getBlockEntity(pointed))) {
+            return pointed.immutable();
+        }
+        BlockPos origin = companion.asEntity().blockPosition();
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos pos : BlockPos.betweenClosed(
+                origin.offset(-SEARCH_RADIUS_XZ, -SEARCH_RADIUS_Y, -SEARCH_RADIUS_XZ),
+                origin.offset(SEARCH_RADIUS_XZ, SEARCH_RADIUS_Y, SEARCH_RADIUS_XZ))) {
+            if (!level.isLoaded(pos)) {
+                continue;
+            }
+            BlockEntity be = level.getBlockEntity(pos);
+            if (!type.isInstance(be)) {
+                continue;
+            }
+            double d = pos.distSqr(origin);
+            if (d < bestDist) {
+                bestDist = d;
+                best = pos.immutable();
+            }
+        }
+        return best;
+    }
+
+    private static int collectAlchemyOutputs(CompanionAgent companion, AlchemyCoreBlockEntity core) {
+        SimpleContainer io = core.getIoContainer();
+        int count = 0;
+        for (int slot = 6; slot < 12; slot++) {
+            ItemStack out = io.getItem(slot);
+            if (out.isEmpty()) {
+                continue;
+            }
+            int taken = out.getCount();
+            ItemStack copy = out.copy();
+            io.setItem(slot, ItemStack.EMPTY);
+            companion.addOrDropItem(copy);
+            count += taken;
+        }
+        if (count > 0) {
+            io.setChanged();
+        }
+        return count;
+    }
+
+    private static long supplySpiritStonesToAlchemy(CompanionAgent companion, AlchemyCoreBlockEntity core, long targetQi) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        long added = 0L;
+        for (int i = 0; i < size && core.getCurrentQi() < targetQi; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!(stack.getItem() instanceof SpiritStoneItem stone) || stack.isEmpty()) {
+                continue;
+            }
+            while (!stack.isEmpty() && core.getCurrentQi() < targetQi && core.getCurrentQi() < core.getMaxQi()) {
+                long gained = core.addQi(stone.qiAmount());
+                if (gained <= 0L) {
+                    break;
+                }
+                stack.shrink(1);
+                added += gained;
+            }
+            if (stack.isEmpty()) {
+                inv.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        return added;
+    }
+
+    private static long supplySpiritStonesToFormation(CompanionAgent companion, FormationCorePlateBlockEntity plate, long targetQi) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        long added = 0L;
+        for (int i = 0; i < size && plate.getCurrentQi() < targetQi; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (!(stack.getItem() instanceof SpiritStoneItem stone) || stack.isEmpty()) {
+                continue;
+            }
+            while (!stack.isEmpty() && plate.getCurrentQi() < targetQi && plate.getCurrentQi() < plate.getMaxQi()) {
+                long gained = plate.addQi(stone.qiAmount());
+                if (gained <= 0L) {
+                    break;
+                }
+                stack.shrink(1);
+                added += gained;
+            }
+            if (stack.isEmpty()) {
+                inv.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        return added;
+    }
+
+    private static AlchemyRecipe findMatchingInputRecipe(ServerLevel level, SimpleContainer io) {
+        for (AlchemyRecipe r : AlchemyRecipes.all(level)) {
+            if (r.matchesIngredients(io, 6)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private static AlchemyRecipe chooseAlchemyRecipeFromBag(ServerLevel level, CompanionAgent companion, String query) {
+        String norm = query == null ? "" : query.toLowerCase(Locale.ROOT).strip();
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        for (AlchemyRecipe r : AlchemyRecipes.all(level)) {
+            if (!norm.isEmpty()) {
+                String name = r.displayName().getString().toLowerCase(Locale.ROOT);
+                if (!name.contains(norm) && !r.id().toLowerCase(Locale.ROOT).contains(norm)) {
+                    continue;
+                }
+            }
+            if (hasAllIngredientsInContainer(inv, size, r)) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasAllIngredientsInContainer(Container inv, int size, AlchemyRecipe recipe) {
+        if (recipe.ingredientList().isEmpty()) {
+            return false;
+        }
+        int[] used = new int[size];
+        for (AlchemyRecipe.IngredientEntry entry : recipe.ingredientList()) {
+            int need = entry.count();
+            for (int i = 0; i < size && need > 0; i++) {
+                ItemStack s = inv.getItem(i);
+                int avail = s.getCount() - used[i];
+                if (avail <= 0 || !entry.test(s)) {
+                    continue;
+                }
+                int take = Math.min(avail, need);
+                used[i] += take;
+                need -= take;
+            }
+            if (need > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean loadIngredientsIntoFurnace(CompanionAgent companion, SimpleContainer io, AlchemyRecipe recipe) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        for (AlchemyRecipe.IngredientEntry entry : recipe.ingredientList()) {
+            int need = entry.count();
+            for (int i = 0; i < size && need > 0; i++) {
+                ItemStack s = inv.getItem(i);
+                if (s.isEmpty() || !entry.test(s)) {
+                    continue;
+                }
+                int take = Math.min(s.getCount(), need);
+                ItemStack moving = s.split(take);
+                if (!insertIntoInputSlots(io, moving)) {
+                    companion.addOrDropItem(moving);
+                    return false;
+                }
+                if (s.isEmpty()) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+                need -= take;
+            }
+            if (need > 0) {
+                return false;
+            }
+        }
+        io.setChanged();
+        return true;
+    }
+
+    private static boolean insertIntoInputSlots(SimpleContainer io, ItemStack moving) {
+        for (int slot = 0; slot < 6 && !moving.isEmpty(); slot++) {
+            ItemStack cur = io.getItem(slot);
+            if (!cur.isEmpty() && ItemStack.isSameItemSameTags(cur, moving) && cur.getCount() < cur.getMaxStackSize()) {
+                int add = Math.min(moving.getCount(), cur.getMaxStackSize() - cur.getCount());
+                cur.grow(add);
+                moving.shrink(add);
+            }
+        }
+        for (int slot = 0; slot < 6 && !moving.isEmpty(); slot++) {
+            if (io.getItem(slot).isEmpty()) {
+                io.setItem(slot, moving.copy());
+                moving.setCount(0);
+                return true;
+            }
+        }
+        return moving.isEmpty();
+    }
+
+    private static void depositTalismanMaterials(AiPlayerEntity aiPlayer, TalismanTableBlockEntity table) {
+        Inventory inv = aiPlayer.getInventory();
+        Item paper = ModItems.TALISMAN_PAPER.get();
+        Item cinnabar = ModItems.CINNABAR.get();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) {
+                continue;
+            }
+            if (table.paperCount() < 16 && s.is(paper)) {
+                table.depositPaper(s);
+                if (s.isEmpty()) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+            } else if (table.cinnabarCount() < 16 && s.is(cinnabar)) {
+                table.depositCinnabar(s);
+                if (s.isEmpty()) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+            } else if (table.getBrushStack().isEmpty() && s.getItem() instanceof TalismanBrushItem
+                    && s.isDamageableItem() && s.getDamageValue() < s.getMaxDamage()) {
+                table.getBrushContainer().setItem(0, s.split(1));
+                if (s.isEmpty()) {
+                    inv.setItem(i, ItemStack.EMPTY);
+                }
+            }
+        }
+    }
+
+    private static ResourceLocation resolveTalismanGlyph(String arg) {
+        String key = arg == null ? "" : arg.toLowerCase(Locale.ROOT).strip();
+        if (key.contains("lightning") || key.contains("雷")) {
+            return TalismanGlyphCatalog.LIGHTNING_ARC;
+        }
+        if (key.contains("ice") || key.contains("冰") || key.contains("剑")) {
+            return TalismanGlyphCatalog.ICE_SWORD;
+        }
+        if (key.contains("regen") || key.contains("回春") || key.contains("疗")) {
+            return TalismanGlyphCatalog.REGENERATION;
+        }
+        if (key.contains("swift") || key.contains("神行") || key.contains("速")) {
+            return TalismanGlyphCatalog.SWIFTNESS;
+        }
+        if (key.contains("explo") || key.contains("爆")) {
+            return TalismanGlyphCatalog.EXPLOSION;
+        }
+        if (key.contains("shield") || key.contains("盾") || key.contains("护")) {
+            return TalismanGlyphCatalog.FIRE_LOTUS_SHIELD;
+        }
+        return TalismanGlyphCatalog.FIREBALL;
+    }
+
+    private static String glyphLabel(ResourceLocation glyph) {
+        if (glyph.equals(TalismanGlyphCatalog.LIGHTNING_ARC)) return "雷弧符";
+        if (glyph.equals(TalismanGlyphCatalog.ICE_SWORD)) return "冰剑符";
+        if (glyph.equals(TalismanGlyphCatalog.REGENERATION)) return "回春符";
+        if (glyph.equals(TalismanGlyphCatalog.SWIFTNESS)) return "神行符";
+        if (glyph.equals(TalismanGlyphCatalog.EXPLOSION)) return "爆裂符";
+        if (glyph.equals(TalismanGlyphCatalog.FIRE_LOTUS_SHIELD)) return "火莲护盾符";
+        return "火球符";
+    }
+
+    private static BlockPos tryPlaceFormationPlate(CompanionAgent companion, ServerLevel level) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        for (int i = 0; i < size; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!(s.getItem() instanceof BlockItem bi) || !(bi.getBlock() instanceof FormationCorePlateBlock)) {
+                continue;
+            }
+            BlockPos base = companion.asEntity().blockPosition();
+            BlockPos[] candidates = new BlockPos[]{
+                    base.north(), base.south(), base.east(), base.west(), base
+            };
+            for (BlockPos pos : candidates) {
+                if (level.getBlockState(pos).isAir() && !level.getBlockState(pos.below()).isAir()) {
+                    if (level.setBlock(pos, bi.getBlock().defaultBlockState(), 3)) {
+                        s.shrink(1);
+                        if (s.isEmpty()) {
+                            inv.setItem(i, ItemStack.EMPTY);
+                        }
+                        return pos.immutable();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int placeAndLinkFlagsFromBag(CompanionAgent companion, ServerLevel level, FormationCorePlateBlockEntity plate) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        BlockPos corePos = plate.getBlockPos();
+        BlockPos[] offsets = new BlockPos[]{
+                corePos.offset(2, 0, 0), corePos.offset(-2, 0, 0),
+                corePos.offset(0, 0, 2), corePos.offset(0, 0, -2),
+                corePos.offset(2, 0, 2), corePos.offset(-2, 0, -2)
+        };
+        int placed = 0;
+        int idx = 0;
+        for (int i = 0; i < size && idx < offsets.length; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!(s.getItem() instanceof BlockItem bi) || !(bi.getBlock() instanceof FormationFlagBlock flagBlock)) {
+                continue;
+            }
+            while (!s.isEmpty() && idx < offsets.length) {
+                BlockPos pos = offsets[idx++];
+                if (!level.getBlockState(pos).isAir() || level.getBlockState(pos.below()).isAir()) {
+                    continue;
+                }
+                if (level.setBlock(pos, flagBlock.defaultBlockState(), 3)) {
+                    s.shrink(1);
+                    plate.linkFlag(pos, flagBlock);
+                    placed++;
+                }
+            }
+            if (s.isEmpty()) {
+                inv.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        return placed;
+    }
+
+    private static int linkNearbyFlags(ServerLevel level, FormationCorePlateBlockEntity plate) {
+        BlockPos corePos = plate.getBlockPos();
+        int linked = 0;
+        for (BlockPos pos : BlockPos.betweenClosed(corePos.offset(-6, -2, -6), corePos.offset(6, 2, 6))) {
+            Block b = level.getBlockState(pos).getBlock();
+            if (b instanceof FormationFlagBlock flag) {
+                FormationCorePlateBlockEntity.LinkFlagResult res = plate.linkFlag(pos.immutable(), flag);
+                if ("SUCCESS".equals(res.name())) {
+                    linked++;
+                }
+            }
+        }
+        return linked;
+    }
+
+    private static ItemStack findSectToken(CompanionAgent companion, ServerPlayer owner) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        for (int i = 0; i < size; i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.getItem() instanceof SectTokenItem) {
+                return s;
+            }
+        }
+        if (owner != null) {
+            if (owner.getMainHandItem().getItem() instanceof SectTokenItem) {
+                return owner.getMainHandItem();
+            }
+            if (owner.getOffhandItem().getItem() instanceof SectTokenItem) {
+                return owner.getOffhandItem();
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static int tryAutoCompleteFurnace(CompanionAgent companion, ServerLevel level, BlockPos corePos, boolean alchemy) {
+        Container inv = companion.storageInventory();
+        int size = Math.min(companion.mainInventorySize(), inv.getContainerSize());
+        int placed = 0;
+        if (alchemy) {
+            for (var missing : AlchemyFurnaceStructure.missingBlocks(level, corePos)) {
+                if (!level.getBlockState(missing.pos()).isAir()) {
+                    continue;
+                }
+                int slot = findMatchingBlockSlot(inv, size, missing.expected());
+                if (slot < 0) {
+                    continue;
+                }
+                if (level.setBlockAndUpdate(missing.pos(), missing.displayState())) {
+                    ItemStack st = inv.getItem(slot);
+                    st.shrink(1);
+                    if (st.isEmpty()) {
+                        inv.setItem(slot, ItemStack.EMPTY);
+                    }
+                    placed++;
+                }
+            }
+        } else {
+            for (var missing : RefiningFurnaceStructure.missingBlocks(level, corePos)) {
+                if (!level.getBlockState(missing.pos()).isAir()) {
+                    continue;
+                }
+                int slot = findMatchingBlockSlot(inv, size, missing.expected());
+                if (slot < 0) {
+                    continue;
+                }
+                if (level.setBlockAndUpdate(missing.pos(), missing.displayState())) {
+                    ItemStack st = inv.getItem(slot);
+                    st.shrink(1);
+                    if (st.isEmpty()) {
+                        inv.setItem(slot, ItemStack.EMPTY);
+                    }
+                    placed++;
+                }
+            }
+        }
+        return placed;
+    }
+
+    private static int findMatchingBlockSlot(Container inv, int size, Block expected) {
+        for (int i = 0; i < size; i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) {
+                continue;
+            }
+            Block b = Block.byItem(s.getItem());
+            if (BlockVariantMatcher.matches(b.defaultBlockState(), expected)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static TaskState stateOf(CompanionAgent companion) {
+        return STATES.computeIfAbsent(companion.asEntity().getUUID(), ignored -> new TaskState());
+    }
+
+    private static void say(CompanionAgent companion, String msg, int ticks) {
+        companion.showSpeechBubble(msg, ticks);
+    }
+
+    private static final class TaskState {
+        BlockPos targetPos;
+        boolean notifiedBreakthrough;
+    }
+}
