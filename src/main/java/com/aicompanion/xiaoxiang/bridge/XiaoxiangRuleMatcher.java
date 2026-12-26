@@ -164,7 +164,22 @@ public final class XiaoxiangRuleMatcher {
                     errorSummary);
         }
 
-        // 7E. Sect Sync
+        // 7E. Sect Task Board & Sect Sync
+        if (containsAny(input, List.of(
+                "宗门任务", "任务板", "交宗门任务", "接宗门任务", "去任务板", "做宗门任务", "看任务板", "查看任务板", "宗门悬赏",
+                "sect task", "task board", "sect board"))) {
+            boolean listOnly = containsAny(input, List.of("看任务板", "查看任务板", "任务列表", "有哪些任务", "list task"));
+            String query = listOnly ? "list" : extractAfter(input, List.of("交宗门任务", "接宗门任务", "做宗门任务", "宗门任务", "任务板", "sect task "));
+            if (query.equals("列表") || query.equals("清单")) {
+                query = "list";
+            }
+            return decision(
+                    listOnly
+                            ? AiLocale.tr(zh, "我去宗门任务板看看有哪些挂单悬赏！", "Checking the sect task board!")
+                            : AiLocale.tr(zh, "好，我去宗门任务板自动交付凑齐材料的任务并接取新悬赏！", "Heading to the sect task board to accept and turn in tasks!"),
+                    query.isEmpty() ? "xx:sect_task" : "xx:sect_task:" + query,
+                    errorSummary);
+        }
         if (containsAny(input, List.of("加入宗门", "入宗", "同步宗门", "宗门状态", "join sect"))) {
             return decision(
                     AiLocale.tr(zh, "我来检查并同步加入你所在的宗门！", "Syncing into your sect now!"),

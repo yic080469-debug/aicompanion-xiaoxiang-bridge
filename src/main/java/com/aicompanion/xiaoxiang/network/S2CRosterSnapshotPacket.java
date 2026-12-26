@@ -50,6 +50,10 @@ public record S2CRosterSnapshotPacket(
             long maxQi,
             String spiritRoot,
             String alchemyRank,
+            String refiningRank,
+            String sectSummary,
+            boolean swordFlying,
+            boolean canSwordFly,
             int techniqueCapacity,
             List<String> equippedTechniques,
             List<String> learnedTechniques,
@@ -91,6 +95,10 @@ public record S2CRosterSnapshotPacket(
             buf.writeVarLong(maxQi);
             buf.writeUtf(safe(spiritRoot), 64);
             buf.writeUtf(safe(alchemyRank), 64);
+            buf.writeUtf(safe(refiningRank), 64);
+            buf.writeUtf(safe(sectSummary), 96);
+            buf.writeBoolean(swordFlying);
+            buf.writeBoolean(canSwordFly);
             buf.writeVarInt(techniqueCapacity);
             writeStringList(buf, equippedTechniques, 16, 128);
             writeStringList(buf, learnedTechniques, 64, 128);
@@ -134,6 +142,10 @@ public record S2CRosterSnapshotPacket(
                     buf.readVarLong(),
                     buf.readUtf(64),
                     buf.readUtf(64),
+                    buf.readUtf(64),
+                    buf.readUtf(96),
+                    buf.readBoolean(),
+                    buf.readBoolean(),
                     buf.readVarInt(),
                     readStringList(buf, 16, 128),
                     readStringList(buf, 64, 128),

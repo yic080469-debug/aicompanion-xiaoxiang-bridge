@@ -395,9 +395,10 @@ public final class CompanionRosterScreen extends Screen {
             return;
         }
 
-        // Row 1 & Row 2: 8 one-click cultivation & equipment action buttons
-        int row1Y = this.top + 86;
-        int row2Y = row1Y + 21;
+        // Row 1..Row 3: 12 one-click cultivation & sect quick action buttons (3x4 compact grid)
+        int row1Y = this.top + 85;
+        int row2Y = row1Y + 19;
+        int row3Y = row2Y + 19;
         boolean online = entry.spawned();
 
         Component medLabel = entry.meditating()
@@ -433,17 +434,40 @@ public final class CompanionRosterScreen extends Screen {
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "refine")));
         refineBtn.active = online;
 
-        Button talismanBtn = addCompactRowButton(Component.literal("画灵符"), row2Y, 1, 4, b ->
+        Button forgeBtn = addCompactRowButton(Component.literal("开炉炼器").withStyle(ChatFormatting.GOLD), row2Y, 1, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "forge")));
+        forgeBtn.active = online;
+
+        Button talismanBtn = addCompactRowButton(Component.literal("画灵符"), row2Y, 2, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "talisman")));
         talismanBtn.active = online;
 
-        Button pillBtn = addCompactRowButton(Component.literal("服丹 / 灵石"), row2Y, 2, 4, b ->
+        Button pillBtn = addCompactRowButton(Component.literal("服丹 / 灵石"), row2Y, 3, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "pill")));
         pillBtn.active = online;
 
-        Button bagBtn = addCompactRowButton(Component.literal("打开背包放书/药"), row2Y, 3, 4, b ->
-                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
-        bagBtn.active = online;
+        Button farmBtn = addCompactRowButton(Component.literal("打理灵田").withStyle(ChatFormatting.GREEN), row3Y, 0, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "farm")));
+        farmBtn.active = online;
+
+        Button tradeBtn = addCompactRowButton(Component.literal("修士交易").withStyle(ChatFormatting.YELLOW), row3Y, 1, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "trade")));
+        tradeBtn.active = online;
+
+        Component flyLabel = entry.swordFlying()
+                ? Component.literal("收剑落地").withStyle(ChatFormatting.YELLOW)
+                : (entry.canSwordFly()
+                        ? Component.literal("御剑飞行").withStyle(ChatFormatting.AQUA)
+                        : Component.literal("御剑(需筑基)").withStyle(ChatFormatting.GRAY));
+        Button flyBtn = addCompactRowButton(flyLabel, row3Y, 2, 4, b -> {
+            String cmd = entry.swordFlying() ? "fly:stop" : "fly";
+            XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), cmd));
+        });
+        flyBtn.active = online;
+
+        Button sectTaskBtn = addCompactRowButton(Component.literal("宗门任务").withStyle(ChatFormatting.GOLD), row3Y, 3, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "sect_task")));
+        sectTaskBtn.active = online;
 
         // Learned Techniques paginated grid (left-click: equip / promote to main; Shift+click: unequip)
         Map<String, Integer> equippedRank = new HashMap<>();
@@ -454,10 +478,12 @@ public final class CompanionRosterScreen extends Screen {
 
         int innerX = this.left + 6;
         int innerW = this.panelWidth - 12;
-        int techStartY = row2Y + 34;
+        int techHeaderY = row3Y + 20;
+        int techStartY = techHeaderY + 11;
         List<String> learnedTechs = entry.learnedTechniques();
         int techCols = 3;
-        int techPerPage = 6;
+        int maxTechRows = computeMaxTechRows(techStartY, footerY);
+        int techPerPage = maxTechRows * techCols;
         int techTotalPages = Math.max(1, (learnedTechs.size() + techPerPage - 1) / techPerPage);
         this.techPage = Mth.clamp(this.techPage, 0, techTotalPages - 1);
         int techOffset = this.techPage * techPerPage;
@@ -482,18 +508,18 @@ public final class CompanionRosterScreen extends Screen {
             Button btn = Button.builder(label, b -> {
                 String payload = Screen.hasShiftDown() ? "unequip:" + tid : tid;
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.toggleTechnique(entry.slotId(), entry.entityId(), payload));
-            }).bounds(innerX + c * (techW + techGap), techStartY + r * 20, techW, 18).build();
+            }).bounds(innerX + c * (techW + techGap), techStartY + r * 19, techW, 17).build();
             btn.active = online;
             this.addRenderableWidget(btn);
         }
         if (techTotalPages > 1) {
-            int pBtnY = techStartY - 14;
+            int pBtnY = techHeaderY - 2;
             Button prevT = Button.builder(Component.literal("◀"), b -> {
                 if (this.techPage > 0) {
                     this.techPage--;
                     this.rebuildWidgets();
                 }
-            }).bounds(this.right - 38, pBtnY, 15, 13).build();
+            }).bounds(this.right - 38, pBtnY, 15, 12).build();
             prevT.active = this.techPage > 0;
             this.addRenderableWidget(prevT);
             Button nextT = Button.builder(Component.literal("▶"), b -> {
@@ -501,17 +527,18 @@ public final class CompanionRosterScreen extends Screen {
                     this.techPage++;
                     this.rebuildWidgets();
                 }
-            }).bounds(this.right - 21, pBtnY, 15, 13).build();
+            }).bounds(this.right - 21, pBtnY, 15, 12).build();
             nextT.active = this.techPage < techTotalPages - 1;
             this.addRenderableWidget(nextT);
         }
 
         // Learned Spells paginated grid (active spells cast directly on click)
         int techRows = Math.max(1, (techCount + techCols - 1) / techCols);
-        int spellStartY = techStartY + techRows * 20 + 16;
+        int spellHeaderY = techStartY + techRows * 19 + 4;
+        int spellStartY = spellHeaderY + 11;
         List<String> spells = entry.learnedSpells();
         int spellCols = 4;
-        int maxSpellRows = Math.max(1, (footerY - 12 - spellStartY) / 20);
+        int maxSpellRows = Math.max(1, (footerY - 4 - spellStartY) / 19);
         int spellPerPage = Math.max(4, maxSpellRows * spellCols);
         int spellTotalPages = Math.max(1, (spells.size() + spellPerPage - 1) / spellPerPage);
         this.spellPage = Mth.clamp(this.spellPage, 0, spellTotalPages - 1);
@@ -531,18 +558,18 @@ public final class CompanionRosterScreen extends Screen {
             Button btn = Button.builder(label, b ->
                     XiaoxiangNetwork.sendToServer(
                             C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "spell:" + sName)))
-                    .bounds(innerX + c * (spellW + spellGap), spellStartY + r * 20, spellW, 18).build();
+                    .bounds(innerX + c * (spellW + spellGap), spellStartY + r * 19, spellW, 17).build();
             btn.active = online && activeSpell;
             this.addRenderableWidget(btn);
         }
         if (spellTotalPages > 1) {
-            int pBtnY = spellStartY - 14;
+            int pBtnY = spellHeaderY - 2;
             Button prevS = Button.builder(Component.literal("◀"), b -> {
                 if (this.spellPage > 0) {
                     this.spellPage--;
                     this.rebuildWidgets();
                 }
-            }).bounds(this.right - 38, pBtnY, 15, 13).build();
+            }).bounds(this.right - 38, pBtnY, 15, 12).build();
             prevS.active = this.spellPage > 0;
             this.addRenderableWidget(prevS);
             Button nextS = Button.builder(Component.literal("▶"), b -> {
@@ -550,20 +577,30 @@ public final class CompanionRosterScreen extends Screen {
                     this.spellPage++;
                     this.rebuildWidgets();
                 }
-            }).bounds(this.right - 21, pBtnY, 15, 13).build();
+            }).bounds(this.right - 21, pBtnY, 15, 12).build();
             nextS.active = this.spellPage < spellTotalPages - 1;
             this.addRenderableWidget(nextS);
         }
 
-        // Footer bar
-        addRowButton(Component.literal("自动穿最优装备").withStyle(ChatFormatting.GREEN), footerY, 0, 3, b ->
+        // Footer bar (4 buttons including backpack shortcut)
+        Button bagBtn = addRowButton(Component.literal("打开背包放书/药"), footerY, 0, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
+        bagBtn.active = online;
+        Button autoEqBtn = addRowButton(Component.literal("自动穿最优装备").withStyle(ChatFormatting.GREEN), footerY, 1, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "AUTO_EQUIP_BEST")));
-        addRowButton(Component.literal("刷新修仙状态"), footerY, 1, 3, b ->
+        autoEqBtn.active = online;
+        addRowButton(Component.literal("刷新修仙状态"), footerY, 2, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster()));
-        addRowButton(Component.literal("返回人员列表"), footerY, 2, 3, b -> {
+        addRowButton(Component.literal("返回人员列表"), footerY, 3, 4, b -> {
             this.mode = Mode.LIST;
             this.rebuildWidgets();
         });
+    }
+
+    private static int computeMaxTechRows(int techStartY, int footerY) {
+        // Reserve at least 1 spell header + 1 spell row (~34px) above footer
+        int availForTech = footerY - 38 - techStartY;
+        return availForTech >= 38 ? 2 : 1;
     }
 
     private void initFormMode() {
@@ -758,7 +795,7 @@ public final class CompanionRosterScreen extends Screen {
         int usable = innerW - (cols - 1) * gap;
         int x = this.left + 6 + usable * col / cols + col * gap;
         int w = usable * (col + 1) / cols - usable * col / cols;
-        return this.addRenderableWidget(Button.builder(label, onPress).bounds(x, y, w, 18).build());
+        return this.addRenderableWidget(Button.builder(label, onPress).bounds(x, y, w, 17).build());
     }
 
     @Override
@@ -882,7 +919,9 @@ public final class CompanionRosterScreen extends Screen {
             String mainTech = e.equippedTechniques().isEmpty() ? "无功法" : splitPart(e.equippedTechniques().get(0), 1);
             String stateTag = e.inTribulation()
                     ? " · ⚡渡劫中(" + e.tribulationRemaining() + ")"
-                    : (e.onCushion() ? " · 坐蒲团" : "");
+                    : (e.swordFlying()
+                            ? " · ⚔御剑中"
+                            : (e.onCushion() ? " · 坐蒲团" : ""));
             String meta = "功法:" + mainTech + stateTag + " · " + p.defaultNameZh() + " " + slotTag;
             graphics.drawString(this.font, fitText(meta, Math.max(40, cardRight - tx - 6)), tx, y + 5, 0x88CCFF);
 
@@ -916,9 +955,9 @@ public final class CompanionRosterScreen extends Screen {
         }
 
         String title = "修仙面板 · " + e.displayName() + "（" + e.realmSummary() + "）";
-        graphics.drawString(this.font, fitText(title, this.panelWidth / 2 + 40), this.left + 8, this.top + 8, 0xFFD966);
+        graphics.drawString(this.font, fitText(title, this.panelWidth / 2 + 24), this.left + 8, this.top + 8, 0xFFD966);
 
-        String rightMeta = "灵根:" + e.spiritRoot() + " | 丹师:" + e.alchemyRank();
+        String rightMeta = "灵根:" + e.spiritRoot() + " | 丹:" + e.alchemyRank() + " | 器:" + e.refiningRank();
         String fittedMeta = fitText(rightMeta, this.panelWidth / 2 - 20);
         graphics.drawString(this.font, fittedMeta, this.right - this.font.width(fittedMeta) - 8, this.top + 8, 0x88EEFF);
 
@@ -967,10 +1006,12 @@ public final class CompanionRosterScreen extends Screen {
         graphics.drawString(this.font, fitText(qiText, rightW - 8), rightX + 5, barTop + 4,
                 e.onCushion() ? 0x66FFAA : 0xB8E4FF);
 
-        // Equipment summary & ambient qi element strip
+        // Equipment summary, sect contribution & ambient qi element strip
         int eqBarY = this.top + 56;
         graphics.fill(this.left, eqBarY, this.right, eqBarY + 13, 0xCC182032);
-        String eqLine = String.format(Locale.ROOT, "当前装备：%s  |  周围主灵气：%s（%.1f/秒）",
+        String sectText = (e.sectSummary() == null || e.sectSummary().isBlank()) ? "散修" : e.sectSummary();
+        String eqLine = String.format(Locale.ROOT, "宗门:%s  |  装备:%s  |  主灵气:%s(%.1f/s)",
+                sectText,
                 e.equipmentSummary().isBlank() ? "暂无" : e.equipmentSummary(),
                 e.dominantQiElement().isBlank() ? "纯灵" : e.dominantQiElement(),
                 e.ambientQiPerSec());
@@ -989,27 +1030,31 @@ public final class CompanionRosterScreen extends Screen {
                 : (btBlocked ? 0xFFCC66 : 0xB0C4DE);
         graphics.drawString(this.font, fitText(msg, this.panelWidth - 12), this.left + 6, bannerY + 2, bannerColor);
 
-        // Section headers for Techniques and Spells
-        int row2Y = this.top + 107;
-        int techHeaderY = row2Y + 22;
-        int techTotalPages = Math.max(1, (e.learnedTechniques().size() + 5) / 6);
+        // Section headers for Techniques and Spells (aligned with 3-row quick-action grid)
+        int footerY = this.height - 26;
+        int row3Y = this.top + 85 + 38;
+        int techHeaderY = row3Y + 20;
+        int techStartY = techHeaderY + 11;
+        int maxTechRows = computeMaxTechRows(techStartY, footerY);
+        int techPerPage = maxTechRows * 3;
+        int techTotalPages = Math.max(1, (e.learnedTechniques().size() + techPerPage - 1) / techPerPage);
         String techTitle = "已学功法（运功 " + e.equippedTechniques().size() + "/" + e.techniqueCapacity()
                 + " 槽 · 左键装备/设主修 · Shift+左键卸下"
                 + (techTotalPages > 1 ? " · 第" + (this.techPage + 1) + "/" + techTotalPages + "页" : "") + "）";
         graphics.drawString(this.font, fitText(techTitle, innerW - (techTotalPages > 1 ? 42 : 0)), innerX, techHeaderY, 0xFFD966);
         if (e.learnedTechniques().isEmpty()) {
-            graphics.drawString(this.font, "暂无功法（点「参悟背包秘籍」或将功法书放入背包）", innerX, techHeaderY + 14, 0x99AABB);
+            graphics.drawString(this.font, "暂无功法（点「参悟背包秘籍」或将功法书放入背包）", innerX, techStartY + 2, 0x99AABB);
         }
 
-        int techOffset = this.techPage * 6;
-        int techCount = Math.min(6, Math.max(0, e.learnedTechniques().size() - techOffset));
+        int techOffset = this.techPage * techPerPage;
+        int techCount = Math.min(techPerPage, Math.max(0, e.learnedTechniques().size() - techOffset));
         int techRows = Math.max(1, (techCount + 2) / 3);
-        int spellHeaderY = row2Y + 34 + techRows * 20 + 4;
+        int spellHeaderY = techStartY + techRows * 19 + 4;
         String spellTitle = "已学法术（共 " + e.learnedSpells().size() + " 门 · 点击 ⚡ 主动法术可直接施放）";
         graphics.drawString(this.font, fitText(spellTitle, innerW - 42), innerX, spellHeaderY, 0x77DDFF);
         if (e.learnedSpells().isEmpty()) {
             graphics.drawString(this.font, "暂无已学法术（把法术书放入背包会自动参悟，提升境界也会自动领悟本命法术）",
-                    innerX, spellHeaderY + 14, 0x99AABB);
+                    innerX, spellHeaderY + 13, 0x99AABB);
         }
     }
 

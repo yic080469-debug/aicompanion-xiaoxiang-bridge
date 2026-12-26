@@ -23,10 +23,12 @@ import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.QiElement;
 import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
+import com.xiaoxiang.cultivation.cultivation.sect.SectSavedData;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
 import com.xiaoxiang.cultivation.cultivation.technique.Technique;
 import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
+import com.xiaoxiang.cultivation.event.SwordFlightHandler;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -132,7 +134,17 @@ public final class CompanionRosterService {
             case "xx:meditate" -> "开始打坐修炼";
             case "xx:meditate:stop" -> "收功停止打坐";
             case "xx:breakthrough" -> "尝试境界突破";
-            case "xx:refine" -> "前往炼丹炉开炉炼丹";
+            case "xx:refine" -> "前往炼丹炉守炉炼丹";
+            case "xx:forge" -> "前往炼器炉守炉炼器";
+            case "xx:farm" -> "前往打理附近灵田灵草";
+            case "xx:trade" -> "探查附近散修与交易摊位";
+            case "xx:sell" -> "向附近修士出售杂物换灵石";
+            case "xx:gift" -> "给附近修士赠礼提升好感";
+            case "xx:fly" -> "启动筑基御剑飞行";
+            case "xx:fly:stop" -> "收剑降落";
+            case "xx:sword" -> "温养绑定本命飞剑";
+            case "xx:sect" -> "同步宗门状态";
+            case "xx:sect_task" -> "前往宗门任务板自动接交任务";
             case "xx:talisman" -> "前往画符台绘制灵符";
             case "xx:pill" -> "服用背包丹药/灵石";
             case "xx:formation:inspect" -> "查看附近阵盘状态";
@@ -633,6 +645,10 @@ public final class CompanionRosterService {
         long maxQi = 100L;
         String rootName = "未知";
         String alchemyRank = "未入门";
+        String refiningRank = "未入门";
+        String sectSummary = "散修";
+        boolean swordFlying = false;
+        boolean canSwordFly = false;
         int techCap = 1;
         List<String> equippedTechs = new ArrayList<>();
         List<String> learnedTechs = new ArrayList<>();
@@ -685,6 +701,19 @@ public final class CompanionRosterService {
                     maxQi = Math.max(1L, data.getMaxQi());
                     rootName = Component.translatable(data.getSpiritRoot().translationKey()).getString();
                     alchemyRank = data.getAlchemyRank().displayName().getString();
+                    refiningRank = data.getRefiningRank().displayName().getString();
+                    swordFlying = SwordFlightHandler.isActive(data);
+                    canSwordFly = Spell.canUseAtRealm(Spell.SWORD_FLIGHT, data.getRealm());
+                    String sId = data.getSectId();
+                    if (sId != null && !sId.isBlank()) {
+                        String sName = (data.getSectName() != null && !data.getSectName().isBlank()) ? data.getSectName() : sId;
+                        int contrib = ap.level() instanceof ServerLevel sl
+                                ? SectSavedData.get(sl).memberContribution(sId, ap.getUUID())
+                                : 0;
+                        sectSummary = sName + "·贡献" + contrib;
+                    } else {
+                        sectSummary = "散修";
+                    }
                     techCap = Math.max(1, data.humanTechniqueCapacity());
                     for (String tid : data.getEquippedTechniqueIds()) {
                         Technique t = Technique.byId(tid);
@@ -749,6 +778,10 @@ public final class CompanionRosterService {
                 maxQi,
                 rootName,
                 alchemyRank,
+                refiningRank,
+                sectSummary,
+                swordFlying,
+                canSwordFly,
                 techCap,
                 equippedTechs,
                 learnedTechs,

@@ -3,6 +3,8 @@ package com.aicompanion.xiaoxiang.bridge;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
 import com.xiaoxiang.cultivation.block.CushionBlock;
+import com.xiaoxiang.cultivation.block.SectTaskBoardBlock;
+import com.xiaoxiang.cultivation.block.SectTaskBoardBlockEntity;
 import com.xiaoxiang.cultivation.block.TalismanTableBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyCoreBlockEntity;
 import com.xiaoxiang.cultivation.block.alchemy.AlchemyFurnaceStructure;
@@ -16,6 +18,7 @@ import com.xiaoxiang.cultivation.cultivation.QiElement;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
 import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
+import com.xiaoxiang.cultivation.cultivation.sect.SectSavedData;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
 import com.xiaoxiang.cultivation.cultivation.sword.NatalSwordRules;
@@ -25,8 +28,11 @@ import com.xiaoxiang.cultivation.event.SwordFlightHandler;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -37,6 +43,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.registries.ForgeRegistries;
 
 public final class XiaoxiangSensoryBridge {
@@ -71,7 +78,7 @@ public final class XiaoxiangSensoryBridge {
         String domElem = qiReading.dominantElement().displayName().getString();
         if (actor instanceof AiPlayerEntity aiPlayer) {
             CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
-                String summary = formatPlayerCultivation(data, zh);
+                String summary = formatPlayerCultivation(serverLevel, aiPlayer.getUUID(), data, zh);
                 double eff = PlayerQiConsumer.cultivationEfficiencyPerParticleAverage((Player) aiPlayer, data, QiElement.PURE);
                 boolean onCushion = XiaoxiangActionHandler.isSeatedOnValidCushion(aiPlayer, serverLevel);
                 String env = zh
@@ -100,7 +107,7 @@ public final class XiaoxiangSensoryBridge {
             ServerPlayer owner = serverLevel.getServer().getPlayerList().getPlayer(companion.ownerId());
             if (owner != null && owner.level() == serverLevel) {
                 CultivationCapability.get((Player) owner).ifPresent(data -> {
-                    String summary = formatPlayerCultivation(data, zh);
+                    String summary = formatPlayerCultivation(serverLevel, owner.getUUID(), data, zh);
                     lines.add(sanitize((zh ? "[道友修仙] " : "[Teammate Cultivation] ")
                             + owner.getGameProfile().getName() + ": " + summary));
                 });
@@ -137,7 +144,7 @@ public final class XiaoxiangSensoryBridge {
         return lines;
     }
 
-    private static String formatPlayerCultivation(CultivationData data, boolean zh) {
+    private static String formatPlayerCultivation(ServerLevel level, UUID playerUuid, CultivationData data, boolean zh) {
         String realm = CultivationCompanionGuards.formatRealmSummary(data);
         long prog = data.getCultivationProgress();
         long maxProg = Math.max(1L, data.getMaxCultivation());
@@ -146,6 +153,10 @@ public final class XiaoxiangSensoryBridge {
         String alchemyRank = data.getAlchemyRank().displayName().getString();
         String refiningRank = data.getRefiningRank().displayName().getString();
         String sectTag = (data.getSectName() != null && !data.getSectName().isBlank()) ? data.getSectName() : (zh ? "散修" : "none");
+        if (level != null && playerUuid != null && data.getSectId() != null && !data.getSectId().isBlank()) {
+            int contrib = SectSavedData.get(level).memberContribution(data.getSectId(), playerUuid);
+            sectTag += (zh ? "·贡献" : " contrib=") + contrib;
+        }
         String flightTag = SwordFlightHandler.isActive(data)
                 ? (zh ? "御剑中" : "swordFlying")
                 : (Spell.canUseAtRealm(Spell.SWORD_FLIGHT, data.getRealm()) ? (zh ? "可御剑" : "canSwordFly") : (zh ? "未筑基不可御剑" : "noSwordFlightYet"));
@@ -200,6 +211,7 @@ public final class XiaoxiangSensoryBridge {
 
     public static String scanNearbyFacilities(ServerLevel level, BlockPos origin, boolean zh) {
         List<String> found = new ArrayList<>();
+        Set<BlockPos> seenTaskBoards = new HashSet<>();
         int cushionCount = 0;
         int nearestCushionDist = Integer.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(
@@ -257,6 +269,17 @@ public final class XiaoxiangSensoryBridge {
                         + (complete ? (zh ? "完整" : "complete") : (zh ? "缺方块" : "incomplete")) + ")");
             } else if (be instanceof SpiritVeinCoreBlockEntity) {
                 found.add((zh ? "灵脉泉眼(" : "SpiritVein(") + dist + "m)");
+            } else if (be instanceof SectTaskBoardBlockEntity board) {
+                BlockState bs = level.getBlockState(pos);
+                BlockPos anchor = bs.getBlock() instanceof SectTaskBoardBlock
+                        ? SectTaskBoardBlock.anchor(pos, bs).immutable()
+                        : pos.immutable();
+                if (seenTaskBoards.add(anchor)) {
+                    int rowCount = board.rows() == null ? 0 : board.rows().size();
+                    found.add(zh
+                            ? "宗门任务板(" + dist + "m,挂单" + rowCount + "项,可用xx:sect_task接交)"
+                            : "SectTaskBoard(" + dist + "m,tasks=" + rowCount + ")");
+                }
             }
         }
         if (cushionCount > 0) {

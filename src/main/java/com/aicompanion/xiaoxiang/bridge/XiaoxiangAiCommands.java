@@ -157,7 +157,17 @@ public final class XiaoxiangAiCommands {
                                         dispatchXxAction(ctx.getSource().getPlayerOrException(),
                                                 "xx:farm:" + StringArgumentType.getString(ctx, "herb").strip()))))
                         .then(Commands.literal("sect")
-                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect")))
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect"))
+                                .then(Commands.literal("task")
+                                        .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_task"))
+                                        .then(Commands.argument("arg", StringArgumentType.greedyString()).executes(ctx ->
+                                                dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                        "xx:sect_task:" + StringArgumentType.getString(ctx, "arg").strip())))))
+                        .then(Commands.literal("task")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_task"))
+                                .then(Commands.argument("arg", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:sect_task:" + StringArgumentType.getString(ctx, "arg").strip()))))
                         .then(Commands.literal("fly")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:fly")))
                         .then(Commands.literal("land")
