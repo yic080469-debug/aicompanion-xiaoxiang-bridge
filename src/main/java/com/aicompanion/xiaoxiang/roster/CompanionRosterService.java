@@ -82,6 +82,7 @@ public final class CompanionRosterService {
             case ADD_COMPANION -> handleAddCompanion(player, pkt);
             case UPDATE_COMPANION -> handleUpdateCompanion(player, pkt);
             case TOGGLE_ENABLED -> handleToggleEnabled(player, pkt.slotId());
+            case TOGGLE_API -> handleToggleApi(player, pkt.slotId());
             case REMOVE_COMPANION -> handleRemoveCompanion(player, pkt.slotId());
             case QUICK_ORDER -> handleQuickOrder(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
             case TOGGLE_TECHNIQUE -> handleToggleTechnique(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
@@ -307,13 +308,16 @@ public final class CompanionRosterService {
         }
         next.systemPrompt = customPrompt;
 
+        String freshIdentity = allocateFreshIdentitySlotId(player.getServer(), player.getUUID(), newSlotId, config);
+        boolean startLocalOnly = pkt.reusePrimaryApi() && CompanionRosterStore.isApiDisabled("api-1");
+        CompanionRosterStore.setOverrideWithIdentity(newSlotId, customName, chosenPersona.id(), freshIdentity, startLocalOnly);
+
         if (!next.isUsable()) {
+            CompanionRosterStore.removeOverride(newSlotId);
             sendRosterSnapshot(player, false, "新增伙伴的 API 配置不完整（请检查 URL / Key / 模型名）。");
             return;
         }
 
-        String freshIdentity = allocateFreshIdentitySlotId(player.getServer(), player.getUUID(), newSlotId, config);
-        CompanionRosterStore.setOverrideWithIdentity(newSlotId, customName, chosenPersona.id(), freshIdentity);
         config.enabled = true;
         config.autoSpawnCompanion = true;
         config.extraApiProfiles.add(next);
@@ -420,6 +424,58 @@ public final class CompanionRosterService {
             }
         }
         sendRosterSnapshot(player, false, "未找到伙伴槽位：" + slotId);
+    }
+
+    private static void handleToggleApi(ServerPlayer player, String slotId) {
+        if (!AiCompanionMod.manager().canEditConfig(player)) {
+            sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可切换伙伴 API 开关。");
+            return;
+        }
+        if (slotId == null || slotId.isBlank() || slotId.startsWith("maid:")) {
+            sendRosterSnapshot(player, false, "离线灵侍不支持切换 API。");
+            return;
+        }
+        MinecraftServer server = player.getServer();
+        AiCompanionConfig config = loadWorldConfig(server);
+        LlmApiProfile target = null;
+        if ("api-1".equals(slotId)) {
+            target = config.primaryApiProfile();
+        } else {
+            for (LlmApiProfile extra : config.extraApiProfiles) {
+                if (extra != null && slotId.equals(extra.id)) {
+                    target = extra;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            sendRosterSnapshot(player, false, "未找到伙伴槽位：" + slotId);
+            return;
+        }
+
+        boolean currentlyDisabled = CompanionRosterStore.isApiDisabled(slotId);
+        boolean nextDisabled = !currentlyDisabled;
+        if (!nextDisabled) {
+            // Verify real API config exists before enabling cloud API for this slot
+            CompanionRosterStore.setApiDisabled(slotId, false);
+            LlmApiProfile verify = target.copy();
+            verify.enabled = true;
+            if (!verify.isUsable()) {
+                CompanionRosterStore.setApiDisabled(slotId, true);
+                sendRosterSnapshot(player, false, "该伙伴尚未配置可用的 API（URL / Key / 模型），请先前往「打开 API 高级设置」填写后再开启 API。");
+                return;
+            }
+        } else {
+            CompanionRosterStore.setApiDisabled(slotId, true);
+        }
+
+        AiCompanionMod.manager().handleSaveConfig(player, config, false);
+        String name = resolveDisplayName(target, true);
+        String msg = nextDisabled
+                ? "已关闭「" + name + "」的 API（切换为纯本地修仙模式：0请求、0报错，保留全部修仙/战斗/中文指令）。"
+                : "已开启「" + name + "」的 API（恢复大模型自由对话与自主思考）。";
+        player.sendSystemMessage(Component.literal("[AI伙伴] " + msg).withStyle(ChatFormatting.AQUA));
+        sendRosterSnapshot(player, false, msg);
     }
 
     private static void handleRemoveCompanion(ServerPlayer player, String slotId) {
@@ -617,12 +673,14 @@ public final class CompanionRosterService {
                 String prompt = isPrimary ? safe(config.systemPrompt) : safe(profile.systemPrompt);
 
                 boolean effectiveEnabled = isPrimary ? !CompanionRosterStore.isPrimarySleeping() : profile.enabled;
+                boolean apiEnabled = !CompanionRosterStore.isApiDisabled(profile.id);
                 boolean effectiveUsable = isPrimary ? (profile.isUsable() && effectiveEnabled) : profile.isUsable();
 
                 entries.add(buildEntry(
                         profile.id,
                         isPrimary,
                         effectiveEnabled,
+                        apiEnabled,
                         effectiveUsable,
                         live,
                         player,
@@ -646,6 +704,7 @@ public final class CompanionRosterService {
                         "maid:" + maid.id(),
                         false,
                         true,
+                        false,
                         true,
                         live,
                         player,
@@ -672,6 +731,7 @@ public final class CompanionRosterService {
             String slotId,
             boolean isPrimary,
             boolean enabled,
+            boolean apiEnabled,
             boolean usable,
             CompanionAgent live,
             ServerPlayer owner,
@@ -808,6 +868,7 @@ public final class CompanionRosterService {
                 slotId,
                 isPrimary,
                 enabled,
+                apiEnabled,
                 usable,
                 spawned,
                 sameDim,

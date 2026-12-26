@@ -61,7 +61,38 @@ public abstract class AiCompanionManagerVisualsMixin {
                     value = "INVOKE",
                     target = "Lcom/aicompanion/config/AiCompanionConfig;usableApiProfiles()Ljava/util/List;"))
     private List<LlmApiProfile> xx$filterPrimarySleepInProbe(AiCompanionConfig config) {
-        return xx$filterSleepingPrimary(config);
+        List<LlmApiProfile> list = xx$filterSleepingPrimary(config);
+        if (list.isEmpty()) {
+            return list;
+        }
+        List<LlmApiProfile> probeList = new ArrayList<>(list.size());
+        for (LlmApiProfile profile : list) {
+            if (profile != null && !CompanionRosterStore.isApiDisabled(profile.id)) {
+                probeList.add(profile);
+            }
+        }
+        return probeList;
+    }
+
+    @Redirect(
+            method = "startTurn(Lcom/aicompanion/entity/AiCompanionManager$WorldRuntime;Lnet/minecraft/server/level/ServerPlayer;Lcom/aicompanion/entity/CompanionAgent;Ljava/lang/String;ZZZZZ)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/aicompanion/config/LlmApiProfile;toSingleLlmConfig(Lcom/aicompanion/config/AiCompanionConfig;)Lcom/aicompanion/config/AiCompanionConfig;"))
+    private AiCompanionConfig xx$routeLocalOnlySlotInStartTurn(
+            LlmApiProfile profile, AiCompanionConfig baseConfig) {
+        AiCompanionConfig single = profile.toSingleLlmConfig(baseConfig);
+        if (profile != null && CompanionRosterStore.isApiDisabled(profile.id)) {
+            single.enabled = true;
+            single.offlineFallbackCompanion = true;
+            single.llmBaseUrl = "";
+            single.llmApiKey = "";
+            single.llmModel = CompanionRosterStore.LOCAL_BYPASS_MODEL_MARKER;
+            if (single.extraApiProfiles != null) {
+                single.extraApiProfiles.clear();
+            }
+        }
+        return single;
     }
 
     @Unique
@@ -149,6 +180,12 @@ public abstract class AiCompanionManagerVisualsMixin {
             boolean fromBanter,
             CallbackInfo ci) {
         try {
+            if ((autonomous || fromBanter)
+                    && companion != null
+                    && CompanionRosterStore.isApiDisabled(companion.apiSlotId())) {
+                ci.cancel();
+                return;
+            }
             if (autonomous && XiaoxiangLlmThrottle.shouldSuppressAutonomousTurn(companion, true)) {
                 ci.cancel();
             }
@@ -164,7 +201,8 @@ public abstract class AiCompanionManagerVisualsMixin {
             String replyText,
             CallbackInfo ci) {
         try {
-            if (XiaoxiangLlmThrottle.shouldSuppressBanter()) {
+            if ((speaker != null && CompanionRosterStore.isApiDisabled(speaker.apiSlotId()))
+                    || XiaoxiangLlmThrottle.shouldSuppressBanter()) {
                 ci.cancel();
             }
         } catch (Throwable ignored) {

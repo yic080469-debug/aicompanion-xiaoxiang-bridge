@@ -26,6 +26,7 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
  * without modifying aicompanion's config schema.
  */
 public final class CompanionRosterStore {
+    public static final String LOCAL_BYPASS_MODEL_MARKER = "__xx_local_bypass__";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type MAP_TYPE = new TypeToken<Map<String, SlotOverride>>() {}.getType();
 
@@ -39,16 +40,17 @@ public final class CompanionRosterStore {
         public String combatStance = "";
         public boolean sleeping = false;
         public String identitySlotId = "";
+        public boolean apiDisabled = false;
 
         public SlotOverride() {
         }
 
         public SlotOverride(String customName, String personaId) {
-            this(customName, personaId, "", false, "");
+            this(customName, personaId, "", false, "", false);
         }
 
         public SlotOverride(String customName, String personaId, String combatStance) {
-            this(customName, personaId, combatStance, false, "");
+            this(customName, personaId, combatStance, false, "", false);
         }
 
         public SlotOverride(
@@ -57,11 +59,22 @@ public final class CompanionRosterStore {
                 String combatStance,
                 boolean sleeping,
                 String identitySlotId) {
+            this(customName, personaId, combatStance, sleeping, identitySlotId, false);
+        }
+
+        public SlotOverride(
+                String customName,
+                String personaId,
+                String combatStance,
+                boolean sleeping,
+                String identitySlotId,
+                boolean apiDisabled) {
             this.customName = cleanName(customName);
             this.personaId = cleanPersona(personaId);
             this.combatStance = cleanStance(combatStance);
             this.sleeping = sleeping;
             this.identitySlotId = cleanSlotId(identitySlotId);
+            this.apiDisabled = apiDisabled;
         }
 
         public boolean isEmpty() {
@@ -69,7 +82,8 @@ public final class CompanionRosterStore {
                     && (personaId == null || personaId.isEmpty())
                     && (combatStance == null || combatStance.isEmpty())
                     && !sleeping
-                    && (identitySlotId == null || identitySlotId.isEmpty());
+                    && (identitySlotId == null || identitySlotId.isEmpty())
+                    && !apiDisabled;
         }
     }
 
@@ -113,7 +127,8 @@ public final class CompanionRosterStore {
                             e.getValue().personaId,
                             e.getValue().combatStance,
                             e.getValue().sleeping,
-                            e.getValue().identitySlotId));
+                            e.getValue().identitySlotId,
+                            e.getValue().apiDisabled));
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -157,11 +172,41 @@ public final class CompanionRosterStore {
                 existing != null ? existing.personaId : "",
                 existing != null ? existing.combatStance : "",
                 sleeping,
-                existing != null ? existing.identitySlotId : "");
+                existing != null ? existing.identitySlotId : "",
+                existing != null && existing.apiDisabled);
         if (next.isEmpty()) {
             OVERRIDES.remove("api-1");
         } else {
             OVERRIDES.put("api-1", next);
+        }
+        save();
+    }
+
+    public static boolean isApiDisabled(String slotId) {
+        if (slotId == null || slotId.isBlank()) {
+            return false;
+        }
+        SlotOverride ov = OVERRIDES.get(slotId.strip());
+        return ov != null && ov.apiDisabled;
+    }
+
+    public static synchronized void setApiDisabled(String slotId, boolean disabled) {
+        if (slotId == null || slotId.isBlank()) {
+            return;
+        }
+        String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        SlotOverride next = new SlotOverride(
+                existing != null ? existing.customName : "",
+                existing != null ? existing.personaId : "",
+                existing != null ? existing.combatStance : "",
+                existing != null && existing.sleeping,
+                existing != null ? existing.identitySlotId : "",
+                disabled);
+        if (next.isEmpty()) {
+            OVERRIDES.remove(key);
+        } else {
+            OVERRIDES.put(key, next);
         }
         save();
     }
@@ -233,7 +278,8 @@ public final class CompanionRosterStore {
                 existing != null ? existing.personaId : "",
                 stanceId,
                 existing != null && existing.sleeping,
-                existing != null ? existing.identitySlotId : "");
+                existing != null ? existing.identitySlotId : "",
+                existing != null && existing.apiDisabled);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -253,7 +299,8 @@ public final class CompanionRosterStore {
                 personaId,
                 existing != null ? existing.combatStance : "",
                 existing != null && existing.sleeping,
-                existing != null ? existing.identitySlotId : "");
+                existing != null ? existing.identitySlotId : "",
+                existing != null && existing.apiDisabled);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -264,19 +311,24 @@ public final class CompanionRosterStore {
 
     public static synchronized void setOverrideWithIdentity(
             String slotId, String customName, String personaId, String identitySlotId) {
+        setOverrideWithIdentity(slotId, customName, personaId, identitySlotId, false);
+    }
+
+    public static synchronized void setOverrideWithIdentity(
+            String slotId, String customName, String personaId, String identitySlotId, boolean apiDisabled) {
         if (slotId == null || slotId.isBlank()) {
             return;
         }
         String key = slotId.strip();
         SlotOverride existing = OVERRIDES.get(key);
         String cleanedIdentity = cleanSlotId(identitySlotId);
-        // Only persist explicit identitySlotId when it differs from the slot's own key or was explicitly provided
         SlotOverride next = new SlotOverride(
                 customName,
                 personaId,
                 existing != null ? existing.combatStance : "",
                 existing != null && existing.sleeping,
-                cleanedIdentity);
+                cleanedIdentity,
+                apiDisabled);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -317,7 +369,8 @@ public final class CompanionRosterStore {
                 ov != null ? ov.personaId : "",
                 ov != null ? ov.combatStance : "",
                 sleeping,
-                boundIdentity);
+                boundIdentity,
+                ov != null && ov.apiDisabled);
         OVERRIDES.put(dst, promoted);
         save();
     }

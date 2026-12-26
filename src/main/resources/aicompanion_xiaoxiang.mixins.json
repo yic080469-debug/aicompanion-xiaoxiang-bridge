@@ -15,6 +15,7 @@
     "SoulStateGuardMixin",
     "DifuTransferGuardMixin",
     "AiGirlPersonaResolverMixin",
+    "LlmApiProfileMixin",
     "AiCompanionManagerVisualsMixin",
     "AiPlayerReviveMixin",
     "CushionMountGuardMixin",

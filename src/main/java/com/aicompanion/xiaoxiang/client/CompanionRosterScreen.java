@@ -228,6 +228,7 @@ public final class CompanionRosterScreen extends Screen {
     private void addCardButtons(
             S2CRosterSnapshotPacket.RosterEntry entry, int cardY, boolean editable, int totalCount) {
         boolean isMaid = entry.slotId().startsWith("maid:");
+        boolean showApiToggle = editable && !isMaid;
         boolean showToggle = editable && !isMaid;
         boolean showEdit = editable && !isMaid;
         boolean showDelete = editable && (!entry.isPrimary() || totalCount > 1);
@@ -239,25 +240,28 @@ public final class CompanionRosterScreen extends Screen {
         int gap = 3;
 
         boolean needsRevive = !entry.spawned() && entry.enabled() && entry.usable();
-        int tpW = needsRevive ? 58 : 48;
-        int equipW = 36;
-        int cultW = 36;
-        int chatW = 34;
-        int bagW = 34;
-        int toggleW = showToggle ? 36 : 0;
-        int editW = showEdit ? 34 : 0;
-        int delW = showDelete ? (entry.slotId().equals(this.pendingDeleteSlotId) ? 52 : 34) : 0;
+        int tpW = needsRevive ? 54 : 44;
+        int equipW = 34;
+        int cultW = 34;
+        int chatW = 32;
+        int bagW = 32;
+        int apiW = showApiToggle ? 44 : 0;
+        int toggleW = showToggle ? 34 : 0;
+        int editW = showEdit ? 32 : 0;
+        int delW = showDelete ? (entry.slotId().equals(this.pendingDeleteSlotId) ? 50 : 32) : 0;
 
-        int needed = tpW + equipW + cultW + chatW + bagW + toggleW + editW + delW + gap * 7;
+        int needed = tpW + equipW + cultW + chatW + bagW + apiW + toggleW + editW + delW + gap * 8;
         if (needed > availW) {
-            tpW = needsRevive ? 50 : 42;
-            equipW = 32;
-            cultW = 32;
-            chatW = 30;
-            bagW = 30;
-            if (showToggle) toggleW = 32;
-            if (showEdit) editW = 30;
-            if (showDelete) delW = entry.slotId().equals(this.pendingDeleteSlotId) ? 46 : 30;
+            gap = 2;
+            tpW = needsRevive ? 48 : 38;
+            equipW = 29;
+            cultW = 29;
+            chatW = 28;
+            bagW = 28;
+            if (showApiToggle) apiW = 38;
+            if (showToggle) toggleW = 29;
+            if (showEdit) editW = 28;
+            if (showDelete) delW = entry.slotId().equals(this.pendingDeleteSlotId) ? 44 : 28;
         }
 
         Component tpLabel = needsRevive
@@ -315,6 +319,19 @@ public final class CompanionRosterScreen extends Screen {
         bagBtn.active = entry.spawned();
         this.addRenderableWidget(bagBtn);
         x += bagW + gap;
+
+        if (showApiToggle) {
+            Component apiLabel = entry.apiEnabled()
+                    ? Component.literal("API:开").withStyle(ChatFormatting.AQUA)
+                    : Component.literal("API:关").withStyle(ChatFormatting.GRAY);
+            this.addRenderableWidget(Button.builder(apiLabel, b -> {
+                this.localFeedback = entry.apiEnabled()
+                        ? "正在关闭「" + entry.displayName() + "」的 API（切为纯本地修仙）…"
+                        : "正在开启「" + entry.displayName() + "」的 API…";
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.toggleApi(entry.slotId()));
+            }).bounds(x, btnY, apiW, btnH).build());
+            x += apiW + gap;
+        }
 
         if (showToggle) {
             Component toggleLabel = entry.enabled()
@@ -873,7 +890,7 @@ public final class CompanionRosterScreen extends Screen {
         graphics.fill(this.left, bannerY, this.right, bannerY + 13, 0xAA162030);
         String msg = !this.localFeedback.isBlank()
                 ? this.localFeedback
-                : "提示：点「修仙」看功法/法术/炼丹/突破；点「到身边」一键拉回；点「+ 新增伙伴」复用现有 API 添加新队友。";
+                : "提示：点「API:开/关」可单独开关每位伙伴的大模型 API（关闭即零请求纯本地修仙）；点「休眠」可随时收纳任意伙伴。";
         int msgColor = this.localFeedback.contains("不足") || this.localFeedback.contains("无法") || this.localFeedback.contains("未")
                 ? 0xFFCC66
                 : (!this.localFeedback.isBlank() ? 0x66FFAA : 0xB0C4DE);
@@ -939,7 +956,10 @@ public final class CompanionRosterScreen extends Screen {
                     : (e.swordFlying()
                             ? " · ⚔御剑中"
                             : (e.onCushion() ? " · 坐蒲团" : ""));
-            String meta = "功法:" + mainTech + stateTag + " · " + p.defaultNameZh() + " " + slotTag;
+            String modeTag = e.slotId().startsWith("maid:")
+                    ? ""
+                    : (e.apiEnabled() ? " · API开" : " · 纯本地");
+            String meta = "功法:" + mainTech + stateTag + modeTag + " · " + p.defaultNameZh() + " " + slotTag;
             graphics.drawString(this.font, fitText(meta, Math.max(40, cardRight - tx - 6)), tx, y + 5, 0x88CCFF);
 
             String locPart = !e.spawned()

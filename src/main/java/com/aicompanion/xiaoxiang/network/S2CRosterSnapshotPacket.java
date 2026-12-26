@@ -18,6 +18,7 @@ public record S2CRosterSnapshotPacket(
             String slotId,
             boolean isPrimary,
             boolean enabled,
+            boolean apiEnabled,
             boolean usable,
             boolean spawned,
             boolean sameDimension,
@@ -64,6 +65,7 @@ public record S2CRosterSnapshotPacket(
             buf.writeUtf(safe(slotId), 64);
             buf.writeBoolean(isPrimary);
             buf.writeBoolean(enabled);
+            buf.writeBoolean(apiEnabled);
             buf.writeBoolean(usable);
             buf.writeBoolean(spawned);
             buf.writeBoolean(sameDimension);
@@ -110,6 +112,7 @@ public record S2CRosterSnapshotPacket(
         static RosterEntry decode(FriendlyByteBuf buf) {
             return new RosterEntry(
                     buf.readUtf(64),
+                    buf.readBoolean(),
                     buf.readBoolean(),
                     buf.readBoolean(),
                     buf.readBoolean(),
