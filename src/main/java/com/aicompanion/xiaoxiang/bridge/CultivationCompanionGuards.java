@@ -569,6 +569,7 @@ public final class CultivationCompanionGuards {
         LAST_RESCUE_NOTIFY_TICK.remove(id);
         OWNER_AUTO_REVIVE_COOLDOWN.remove(id);
         CompanionStudyService.clearFor(id);
+        XiaoxiangActionHandler.clearBreakthroughCaches(id);
     }
 
     @SubscribeEvent
@@ -579,6 +580,7 @@ public final class CultivationCompanionGuards {
         LAST_RESCUE_NOTIFY_TICK.clear();
         OWNER_AUTO_REVIVE_COOLDOWN.clear();
         CompanionStudyService.clearCache();
+        XiaoxiangActionHandler.clearBreakthroughCaches(null);
     }
 
     @SubscribeEvent
@@ -635,6 +637,21 @@ public final class CultivationCompanionGuards {
                 ensureOriginInitialized(aiPlayer);
                 CompanionStudyService.studyInventory(aiPlayer, null, false);
                 applyOutOfCombatQiRegen(aiPlayer);
+                if (nowTick % 120 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
+                    CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
+                        if (data.canBreakthrough()) {
+                            AiActionCommand cur = aiPlayer.action();
+                            boolean idleOrFollow = cur == null
+                                    || cur.type() == AiActionCommand.ActionType.FOLLOW_PLAYER
+                                    || cur.type() == AiActionCommand.ActionType.REST_IDLE
+                                    || cur.type() == AiActionCommand.ActionType.CHAT_ONLY;
+                            if (idleOrFollow) {
+                                ServerPlayer owner = resolveReadyOwner(server, aiPlayer.ownerId());
+                                XiaoxiangActionHandler.tryAutoBreakthrough(aiPlayer, data, sl, owner, false);
+                            }
+                        }
+                    });
+                }
             } else if (isReadyHumanOwner(sp) && !PENDING_DIM_PULL_TICK.containsKey(sp.getUUID())) {
                 pullCrossDimensionCompanions(server, sp, nowTick, false);
             }

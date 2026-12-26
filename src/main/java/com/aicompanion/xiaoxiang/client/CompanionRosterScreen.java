@@ -409,11 +409,14 @@ public final class CompanionRosterScreen extends Screen {
         });
         medBtn.active = online;
 
+        boolean lockedRoot = entry.breakthroughHint().contains("未启灵") || entry.breakthroughHint().contains("缺少");
         Component brkLabel = entry.inTribulation()
                 ? Component.literal("⚡ 渡劫中(" + entry.tribulationRemaining() + ")").withStyle(ChatFormatting.LIGHT_PURPLE)
-                : (entry.canBreakthrough()
-                        ? Component.literal("★ 渡劫突破").withStyle(ChatFormatting.GOLD)
-                        : Component.literal("渡劫突破"));
+                : (lockedRoot
+                        ? Component.literal(String.format(Locale.ROOT, "需破境丹 (%.0f%%)", entry.breakthroughChancePct())).withStyle(ChatFormatting.RED)
+                        : (entry.canBreakthrough()
+                                ? Component.literal(String.format(Locale.ROOT, "★ 渡劫突破 (%.0f%%)", entry.breakthroughChancePct())).withStyle(ChatFormatting.GOLD)
+                                : Component.literal(String.format(Locale.ROOT, "渡劫突破 (%.0f%%)", entry.breakthroughChancePct()))));
         Button brkBtn = addCompactRowButton(brkLabel, row1Y, 1, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "breakthrough")));
         brkBtn.active = online;
@@ -931,14 +934,21 @@ public final class CompanionRosterScreen extends Screen {
         graphics.fill(innerX, barTop, innerX + halfW, barTop + 26, 0xCC162230);
         graphics.fill(innerX + 4, barTop + 15, innerX + halfW - 4, barTop + 22, 0xFF0B111A);
         int progFill = Math.round((halfW - 8) * progRatio);
-        graphics.fill(innerX + 4, barTop + 15, innerX + 4 + progFill, barTop + 22,
-                e.inTribulation() ? 0xFFCC66FF : (e.canBreakthrough() ? 0xFFFFCC33 : 0xFF55DD88));
+        boolean btBlocked = e.breakthroughHint().contains("未启灵") || e.breakthroughHint().contains("缺少");
+        int progColor = e.inTribulation()
+                ? 0xFFCC66FF
+                : (btBlocked ? 0xFFFF6655 : (e.canBreakthrough() ? 0xFFFFCC33 : 0xFF55DD88));
+        graphics.fill(innerX + 4, barTop + 15, innerX + 4 + progFill, barTop + 22, progColor);
         String progText = e.inTribulation()
                 ? "⚡ 正在渡劫（剩余 " + e.tribulationRemaining() + " 波天劫）"
-                : "修为 " + e.cultivationProgress() + "/" + maxProg
-                        + (e.canBreakthrough() ? " ★可渡劫突破!" : " (" + Math.round(progRatio * 100) + "%)");
+                : (btBlocked && e.canBreakthrough()
+                        ? "修为满 · " + e.breakthroughHint()
+                        : (e.canBreakthrough()
+                                ? String.format(Locale.ROOT, "修为满 ★可突破 · 成功率 %.1f%%", e.breakthroughChancePct())
+                                : String.format(Locale.ROOT, "修为 %d/%d (%d%%) · 突破率 %.0f%%",
+                                        e.cultivationProgress(), maxProg, Math.round(progRatio * 100), e.breakthroughChancePct())));
         graphics.drawString(this.font, fitText(progText, halfW - 8), innerX + 5, barTop + 4,
-                e.inTribulation() ? 0xEE99FF : (e.canBreakthrough() ? 0xFFDD55 : 0xFFFFFF));
+                e.inTribulation() ? 0xEE99FF : (btBlocked && e.canBreakthrough() ? 0xFF7766 : (e.canBreakthrough() ? 0xFFDD55 : 0xFFFFFF)));
 
         // Right: Qi bar + live ambient Qi density & cushion bonus
         int rightX = innerX + halfW + 8;
@@ -971,9 +981,13 @@ public final class CompanionRosterScreen extends Screen {
         graphics.fill(this.left, bannerY, this.right, bannerY + 13, 0xAA162030);
         String msg = !this.localFeedback.isBlank()
                 ? this.localFeedback
-                : "点「蒲团打坐」会自动寻找灵气最浓的蒲团修炼；点「查看/换装备」可直接拖放查看和替换全身护甲/武器/法宝/饰品！";
-        graphics.drawString(this.font, fitText(msg, this.panelWidth - 12), this.left + 6, bannerY + 2,
-                this.localFeedback.isBlank() ? 0xB0C4DE : 0x66FFAA);
+                : (!e.breakthroughHint().isBlank()
+                        ? "破境提示：" + e.breakthroughHint() + "（修为满后条件满足会自动尝试突破！）"
+                        : "点「蒲团打坐」会自动找灵气最浓蒲团修炼，修为满后满足条件自动突破；点「查看/换装备」可拖放换装！");
+        int bannerColor = !this.localFeedback.isBlank()
+                ? 0x66FFAA
+                : (btBlocked ? 0xFFCC66 : 0xB0C4DE);
+        graphics.drawString(this.font, fitText(msg, this.panelWidth - 12), this.left + 6, bannerY + 2, bannerColor);
 
         // Section headers for Techniques and Spells
         int row2Y = this.top + 107;

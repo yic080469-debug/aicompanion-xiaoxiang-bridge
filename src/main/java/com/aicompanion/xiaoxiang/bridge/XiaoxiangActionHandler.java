@@ -17,6 +17,7 @@ import com.xiaoxiang.cultivation.block.formation.FormationFlagBlock;
 import com.xiaoxiang.cultivation.block.refining.RefiningCoreBlockEntity;
 import com.xiaoxiang.cultivation.block.refining.RefiningFurnaceStructure;
 import com.xiaoxiang.cultivation.cultivation.BreakthroughAdmission;
+import com.xiaoxiang.cultivation.cultivation.BreakthroughChance;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.PhysiqueBonusHelper;
@@ -28,6 +29,7 @@ import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRank;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipe;
 import com.xiaoxiang.cultivation.cultivation.alchemy.AlchemyRecipes;
 import com.xiaoxiang.cultivation.cultivation.qi.consumer.PlayerQiConsumer;
+import com.xiaoxiang.cultivation.cultivation.realm.Realm;
 import com.xiaoxiang.cultivation.cultivation.spell.Spell;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellPrerequisites;
 import com.xiaoxiang.cultivation.cultivation.spell.SpellType;
@@ -43,6 +45,7 @@ import com.xiaoxiang.cultivation.event.BreakthroughAnimationHandler;
 import com.xiaoxiang.cultivation.event.CapabilityEvents;
 import com.xiaoxiang.cultivation.event.NaturalQiSpawner;
 import com.xiaoxiang.cultivation.inventory.TalismanDrawingMenu;
+import com.xiaoxiang.cultivation.item.ProgressionPillItem;
 import com.xiaoxiang.cultivation.item.SectTokenItem;
 import com.xiaoxiang.cultivation.item.SpiritStoneItem;
 import com.xiaoxiang.cultivation.item.talisman.TalismanBrushItem;
@@ -95,6 +98,9 @@ public final class XiaoxiangActionHandler {
     private static final int PATH_TIMEOUT_TICKS = 360;
 
     private static final Map<UUID, TaskState> STATES = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> AUTO_BT_COOLDOWN_TICK = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> AUTO_BT_REMINDER_TICK = new ConcurrentHashMap<>();
+    private static final Map<UUID, Boolean> RESUME_MEDITATE_AFTER_BT = new ConcurrentHashMap<>();
 
     private XiaoxiangActionHandler() {
     }
@@ -332,15 +338,30 @@ public final class XiaoxiangActionHandler {
                     String.format(Locale.ROOT, "%s · %s %d%% · Qi %.1f/s", onCushion ? "Cushion" : "Meditating", realm, pct, reading.orbsPerSecond())));
             level.sendParticles(ParticleTypes.ENCHANT, aiPlayer.getX(), aiPlayer.getY() + 1.1, aiPlayer.getZ(), onCushion ? 6 : 4, 0.35, 0.25, 0.35, 0.02);
 
-            if (data.canBreakthrough() && !st.notifiedBreakthrough) {
-                st.notifiedBreakthrough = true;
-                say(companion, AiLocale.tr(zh, "我修为已经圆满啦，随时可以渡劫突破！", "My cultivation progress is full—ready for breakthrough!"), 160);
+            if (data.canBreakthrough()) {
+                if (tryAutoBreakthrough(aiPlayer, data, level, owner, true)) {
+                    return;
+                }
+                if (!st.notifiedBreakthrough) {
+                    st.notifiedBreakthrough = true;
+                    String blocker = describeBreakthroughBlocker(aiPlayer, data);
+                    if (!blocker.isEmpty()) {
+                        say(companion, AiLocale.tr(zh, "修为已满，但" + blocker + "！", "Progress full, blocked: " + blocker), 160);
+                    } else {
+                        say(companion, AiLocale.tr(zh,
+                                String.format(Locale.ROOT, "我修为已经圆满啦（当前突破率 %.1f%%），随时可以渡劫突破！",
+                                        BreakthroughChance.displayTotal(data)),
+                                "My cultivation progress is full—ready for breakthrough!"), 160);
+                    }
+                }
+            } else {
+                st.notifiedBreakthrough = false;
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 2. Breakthrough & Cushion Tribulation (蒲团渡劫 / 破境守护)
+    // 2. Breakthrough & Cushion Tribulation (蒲团渡劫 / 破境守护 / 概率转发)
     // -------------------------------------------------------------------------
     private static void handleBreakthrough(
             CompanionAgent companion,
@@ -363,6 +384,7 @@ public final class XiaoxiangActionHandler {
         }
 
         TaskState st = stateOf(companion);
+        ServerPlayer notifyOwner = owner != null ? owner : resolveHumanOwner(aiPlayer);
 
         // Phase 2: Actively monitoring ongoing tribulation or breakthrough lotus animation
         if (st.breakthroughTriggered || data.isInTribulation() || BreakthroughAnimationHandler.pending(data)) {
@@ -382,21 +404,45 @@ public final class XiaoxiangActionHandler {
                 companion.setTaskStatusText(AiLocale.tr(zh, "破境凝聚中…", "Ascending…"));
                 return;
             }
-            // Finished tribulation / ascension!
+            // Finished tribulation / ascension animation!
             String after = CultivationCompanionGuards.formatRealmSummary(data);
+            int failuresNow = data.progression().failures();
             if (st.realmBeforeBreakthrough != null && !st.realmBeforeBreakthrough.equals(after)) {
-                String msg = AiLocale.tr(zh, "渡劫破境成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Reached " + after + "!");
+                String msg = AiLocale.tr(zh, "渡劫破境成功！已晋升至「" + after + "」！", "Breakthrough succeeded! Reached " + after + "!");
                 say(companion, msg, 180);
                 companion.triggerHappy(90);
-                if (owner != null) {
-                    owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                if (notifyOwner != null) {
+                    notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                             .withStyle(ChatFormatting.GOLD));
+                }
+            } else if (failuresNow > st.failuresBeforeBreakthrough) {
+                double nextChance = BreakthroughChance.displayTotal(data);
+                String pillHint = recommendedBreakthroughPillName(data);
+                String msg = AiLocale.tr(zh,
+                        String.format(Locale.ROOT,
+                                "本次突破失败（原概率 %.1f%%），修为已清空重练；保底已累加，下次成功率 %.1f%%%s！",
+                                st.chanceBeforeBreakthrough,
+                                nextChance,
+                                pillHint.isEmpty() ? "" : "（喂「" + pillHint + "」每颗可再 +5%）"),
+                        String.format(Locale.ROOT,
+                                "Breakthrough roll failed (was %.1f%%); pity stacked, next chance %.1f%%.",
+                                st.chanceBeforeBreakthrough, nextChance));
+                say(companion, msg, 180);
+                if (notifyOwner != null) {
+                    notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                            .withStyle(ChatFormatting.YELLOW));
                 }
             } else {
                 say(companion, AiLocale.tr(zh, "本次突破尝试已结束（当前境界：" + after + "）。", "Breakthrough attempt finished (currently " + after + ")."), 150);
             }
             CapabilityEvents.syncToClient(aiPlayer);
             companion.setTaskStatusText("");
+            boolean shouldResume = Boolean.TRUE.equals(RESUME_MEDITATE_AFTER_BT.remove(aiPlayer.getUUID()));
+            if (shouldResume && isSeatedOnValidCushion(aiPlayer, level)) {
+                STATES.remove(aiPlayer.getUUID());
+                aiPlayer.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, "xx:meditate"));
+                return;
+            }
             finish.run();
             return;
         }
@@ -413,10 +459,25 @@ public final class XiaoxiangActionHandler {
             return;
         }
 
-        // If missing breakthrough pill credit (e.g., nascent/question-heart pill), try consuming from bag first
-        if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
-            tryConsumeBreakthroughPillFromBag(aiPlayer, data);
+        // Automatically consume matching breakthrough / preparation pills from bag if locked or chance < 80%
+        autoConsumePreparationPills(aiPlayer, data, notifyOwner, 80.0);
+
+        // Explicit Hidden Spirit Root lock check (天道隐灵根必须先服一颗聚气丹启灵！)
+        if (isHiddenRootLocked(data)) {
+            String msg = AiLocale.tr(zh,
+                    "天道隐灵根尚未启灵（当前成功率 0%），请先往我背包放一颗「聚气丹」启灵后再突破！",
+                    "Hidden Spirit Root is locked (0%): place a Qi Gathering Pill in my bag first!");
+            say(companion, msg, 180);
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.RED));
+            }
+            companion.setTaskStatusText("");
+            RESUME_MEDITATE_AFTER_BT.remove(aiPlayer.getUUID());
+            finish.run();
+            return;
         }
+
         if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
             Component req = BreakthroughAdmission.requirementText((Player) aiPlayer, data);
             String detail = req != null ? req.getString() : "缺少突破丹药或破境材料";
@@ -424,11 +485,12 @@ public final class XiaoxiangActionHandler {
                     "暂时无法突破：" + detail + "（把对应丹药/材料放进我的背包即可！）",
                     "Cannot break through yet: " + detail);
             say(companion, msg, 170);
-            if (owner != null) {
-                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                         .withStyle(ChatFormatting.YELLOW));
             }
             companion.setTaskStatusText("");
+            RESUME_MEDITATE_AFTER_BT.remove(aiPlayer.getUUID());
             finish.run();
             return;
         }
@@ -439,7 +501,7 @@ public final class XiaoxiangActionHandler {
             if (st.targetPos == null || !isUnoccupiedCushion(level, st.targetPos, aiPlayer)) {
                 st.targetPos = findBestQiCushion(level, aiPlayer.blockPosition(), aiPlayer, 16, 6);
                 if (st.targetPos == null) {
-                    st.targetPos = tryPlaceCushionFromBag(aiPlayer, level, owner);
+                    st.targetPos = tryPlaceCushionFromBag(aiPlayer, level, notifyOwner);
                 }
                 if (st.targetPos == null) {
                     st.cushionSearchExhausted = true;
@@ -464,6 +526,8 @@ public final class XiaoxiangActionHandler {
 
         // Trigger the real Xiaoxiang breakthrough / tribulation while remaining seated on the cushion!
         st.realmBeforeBreakthrough = CultivationCompanionGuards.formatRealmSummary(data);
+        st.failuresBeforeBreakthrough = data.progression().failures();
+        st.chanceBeforeBreakthrough = BreakthroughChance.displayTotal(data);
         st.breakthroughTriggered = true;
         RequestBreakthroughPacket.handleServerForGameTest(aiPlayer, new RequestBreakthroughPacket());
         CapabilityEvents.syncToClient(aiPlayer);
@@ -471,11 +535,12 @@ public final class XiaoxiangActionHandler {
         if (data.isInTribulation()) {
             int waves = data.getTribulationStrikesRemaining();
             String msg = AiLocale.tr(zh,
-                    "天劫降临（共 " + waves + " 波）！我正稳坐蒲团全力渡劫，请帮我留意周围安全！",
+                    String.format(Locale.ROOT, "天劫降临（共 %d 波，突破率 %.1f%%）！我正稳坐蒲团全力渡劫！",
+                            waves, st.chanceBeforeBreakthrough),
                     "Heavenly Tribulation started (" + waves + " waves)! Holding steady!");
             say(companion, msg, 180);
-            if (owner != null) {
-                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                         .withStyle(ChatFormatting.LIGHT_PURPLE));
             }
             CultivationCompanionGuards.tickTribulationCare(aiPlayer, data);
@@ -483,7 +548,9 @@ public final class XiaoxiangActionHandler {
             return;
         }
         if (BreakthroughAnimationHandler.pending(data)) {
-            say(companion, AiLocale.tr(zh, "灵力涌动，正在凝聚破境！", "Qi surging—channeling breakthrough!"), 120);
+            say(companion, AiLocale.tr(zh,
+                    String.format(Locale.ROOT, "灵力涌动，正在凝聚破境（当前成功率 %.1f%%）！", st.chanceBeforeBreakthrough),
+                    "Qi surging—channeling breakthrough!"), 120);
             companion.setTaskStatusText(AiLocale.tr(zh, "破境凝聚中…", "Ascending…"));
             return;
         }
@@ -493,14 +560,26 @@ public final class XiaoxiangActionHandler {
             String msg = AiLocale.tr(zh, "突破成功！我已晋升至「" + after + "」！", "Breakthrough succeeded! Now at " + after + "!");
             say(companion, msg, 180);
             companion.triggerHappy(80);
-            if (owner != null) {
-                owner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                         .withStyle(ChatFormatting.GOLD));
             }
         } else {
-            say(companion, AiLocale.tr(zh, "本次突破未能成功（当前" + after + "），再稳固修为或准备突破丹吧！", "Breakthrough did not advance yet (currently " + after + ")."), 160);
+            String blocker = describeBreakthroughBlocker(aiPlayer, data);
+            String msg = !blocker.isEmpty()
+                    ? AiLocale.tr(zh, "无法突破：" + blocker, "Breakthrough blocked: " + blocker)
+                    : AiLocale.tr(zh,
+                            String.format(Locale.ROOT, "本次未能突破（当前 %s，成功率 %.1f%%），请检查丹药/破境条件。",
+                                    after, BreakthroughChance.displayTotal(data)),
+                            "Breakthrough did not advance yet (currently " + after + ").");
+            say(companion, msg, 160);
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.YELLOW));
+            }
         }
         companion.setTaskStatusText("");
+        RESUME_MEDITATE_AFTER_BT.remove(aiPlayer.getUUID());
         finish.run();
     }
 
@@ -1732,27 +1811,243 @@ public final class XiaoxiangActionHandler {
         return null;
     }
 
-    private static void tryConsumeBreakthroughPillFromBag(AiPlayerEntity aiPlayer, CultivationData data) {
-        Item req = BreakthroughAdmission.requirementItem(data);
-        if (req == null) {
-            return;
+    public static boolean isHiddenRootLocked(CultivationData data) {
+        return data != null
+                && data.getRealm() == Realm.MORTAL
+                && BreakthroughChance.column(data) == 6
+                && BreakthroughChance.total(data) <= 0.0
+                && data.progression().pills() == 0;
+    }
+
+    public static String recommendedBreakthroughPillName(CultivationData data) {
+        if (data == null) {
+            return "";
         }
-        Inventory inv = aiPlayer.getInventory();
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = inv.getItem(i);
-            if (!s.isEmpty() && s.is(req)) {
-                ItemStack prev = aiPlayer.getMainHandItem().copy();
-                aiPlayer.setItemInHand(InteractionHand.MAIN_HAND, s.copy());
-                try {
-                    s.getItem().finishUsingItem(aiPlayer.getMainHandItem(), aiPlayer.level(), aiPlayer);
-                    inv.setItem(i, aiPlayer.getMainHandItem().copy());
-                } finally {
-                    aiPlayer.setItemInHand(InteractionHand.MAIN_HAND, prev);
+        String pillId = BreakthroughChance.pillId(data);
+        if (pillId == null || pillId.isBlank()) {
+            return "";
+        }
+        Item item = ForgeRegistries.ITEMS.getValue(new ResourceLocation("xiaoxiang_cultivation", pillId));
+        if (item != null) {
+            return item.getDescription().getString();
+        }
+        return switch (pillId) {
+            case "qi_gathering_pill" -> "聚气丹";
+            case "zhuji_dan" -> "筑基丹";
+            case "jiedan_pill" -> "结丹丸";
+            default -> pillId;
+        };
+    }
+
+    public static String describeBreakthroughBlocker(AiPlayerEntity aiPlayer, CultivationData data) {
+        if (aiPlayer == null || data == null) {
+            return "";
+        }
+        if (isHiddenRootLocked(data)) {
+            return "天道隐灵根未启灵：需先服一颗「聚气丹」";
+        }
+        String ceiling = data.worldCeilingMessageKey();
+        if (ceiling != null && !ceiling.isBlank()) {
+            return Component.translatable(ceiling).getString();
+        }
+        if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
+            Component req = BreakthroughAdmission.requirementText((Player) aiPlayer, data);
+            return req != null ? "缺少破境条件：" + req.getString() : "缺少突破丹药或破境材料";
+        }
+        return "";
+    }
+
+    /**
+     * Smart autonomous breakthrough check:
+     * - Auto-consumes matching breakthrough/preparation pills from backpack when available
+     * - Automatically initiates breakthrough when cultivation is full & safe (resuming cushion meditation afterward)
+     * - Notifies owner once (with cooldown) if hidden-root locked or missing required materials
+     */
+    public static boolean tryAutoBreakthrough(
+            AiPlayerEntity aiPlayer,
+            CultivationData data,
+            ServerLevel level,
+            ServerPlayer owner,
+            boolean fromMeditation) {
+        if (aiPlayer == null || data == null || level == null || !aiPlayer.isAlive()
+                || !data.canBreakthrough() || data.isInTribulation()
+                || BreakthroughAnimationHandler.pending(data) || data.isSoulState()) {
+            return false;
+        }
+        int nowTick = level.getServer().getTickCount();
+        UUID id = aiPlayer.getUUID();
+        if (nowTick < AUTO_BT_COOLDOWN_TICK.getOrDefault(id, 0)) {
+            return false;
+        }
+        // Wait if hostile monsters are nearby
+        List<Monster> nearby = level.getEntitiesOfClass(
+                Monster.class, aiPlayer.getBoundingBox().inflate(8.0), LivingEntity::isAlive);
+        if (!nearby.isEmpty()) {
+            return false;
+        }
+
+        ServerPlayer notifyOwner = owner != null ? owner : resolveHumanOwner(aiPlayer);
+        // Auto-consume preparation / ticket pills from bag first
+        autoConsumePreparationPills(aiPlayer, data, notifyOwner, 80.0);
+
+        String blocker = describeBreakthroughBlocker(aiPlayer, data);
+        if (!blocker.isEmpty()) {
+            if (nowTick >= AUTO_BT_REMINDER_TICK.getOrDefault(id, 0)) {
+                AUTO_BT_REMINDER_TICK.put(id, nowTick + 2400);
+                if (notifyOwner != null) {
+                    notifyOwner.sendSystemMessage(Component.literal(
+                            "[AI修仙] 「" + aiPlayer.getName().getString() + "」修为已满，但" + blocker + "（放入背包后会自动服用并突破）。")
+                            .withStyle(ChatFormatting.YELLOW));
                 }
-                CapabilityEvents.syncToClient(aiPlayer);
-                return;
+            }
+            return false;
+        }
+
+        double chance = BreakthroughChance.displayTotal(data);
+        boolean isMinor = data.getRealm() == Realm.MORTAL
+                || (data.getRealm() == Realm.QI_REFINING && data.getQiLayer() < 13L);
+        if (isMinor) {
+            // Minor breakthroughs (Mortal -> Qi Refining, Qi Refining 1..12) have no deadly tribulation:
+            // auto-attempt when chance >= 20% OR while actively meditating (safely builds +5% pity on fail)
+            if (chance <= 0.0 || (!fromMeditation && chance < 20.0)) {
+                return false;
+            }
+        } else {
+            // Major realm tribulation (Foundation/Golden Core/etc.): auto-attempt only at >= 60% odds
+            if (chance < 60.0) {
+                if (nowTick >= AUTO_BT_REMINDER_TICK.getOrDefault(id, 0)) {
+                    AUTO_BT_REMINDER_TICK.put(id, nowTick + 2400);
+                    String pillName = recommendedBreakthroughPillName(data);
+                    if (notifyOwner != null) {
+                        notifyOwner.sendSystemMessage(Component.literal(String.format(Locale.ROOT,
+                                "[AI修仙] 「%s」已达大圆满，但当前渡劫成功率仅 %.1f%%，暂未自动渡劫；建议先给「%s」提升概率或手动点「渡劫突破」。",
+                                aiPlayer.getName().getString(), chance, pillName.isEmpty() ? "突破丹" : pillName))
+                                .withStyle(ChatFormatting.YELLOW));
+                    }
+                }
+                return false;
             }
         }
+
+        AUTO_BT_COOLDOWN_TICK.put(id, nowTick + 200);
+        if (fromMeditation || isSeatedOnValidCushion(aiPlayer, level)) {
+            RESUME_MEDITATE_AFTER_BT.put(id, true);
+        }
+        STATES.remove(id);
+        aiPlayer.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, "xx:breakthrough"));
+        return true;
+    }
+
+    public static void clearBreakthroughCaches(UUID uuid) {
+        if (uuid == null) {
+            AUTO_BT_COOLDOWN_TICK.clear();
+            AUTO_BT_REMINDER_TICK.clear();
+            RESUME_MEDITATE_AFTER_BT.clear();
+        } else {
+            AUTO_BT_COOLDOWN_TICK.remove(uuid);
+            AUTO_BT_REMINDER_TICK.remove(uuid);
+            RESUME_MEDITATE_AFTER_BT.remove(uuid);
+        }
+    }
+
+    private static int autoConsumePreparationPills(
+            AiPlayerEntity aiPlayer, CultivationData data, ServerPlayer notifyOwner, double targetChance) {
+        int eaten = 0;
+        String lastPillName = "";
+        Inventory inv = aiPlayer.getInventory();
+
+        // 1. Ticket / requirement pill (e.g. nascent_breakthrough_pill, question_heart_pill)
+        if (!BreakthroughAdmission.ready((Player) aiPlayer, data)) {
+            Item req = BreakthroughAdmission.requirementItem(data);
+            if (req != null && req instanceof ProgressionPillItem) {
+                if (consumeOneItemFromBag(aiPlayer, inv, req)) {
+                    eaten++;
+                    lastPillName = req.getDescription().getString();
+                }
+            }
+        }
+
+        // 2. Realm progression pills (e.g. qi_gathering_pill / zhuji_dan / jiedan_pill)
+        String recPillId = BreakthroughChance.pillId(data);
+        Item recItem = (recPillId != null && !recPillId.isBlank())
+                ? ForgeRegistries.ITEMS.getValue(new ResourceLocation("xiaoxiang_cultivation", recPillId))
+                : null;
+
+        for (int attempt = 0; attempt < 6; attempt++) {
+            boolean locked = isHiddenRootLocked(data);
+            double chance = BreakthroughChance.displayTotal(data);
+            if (!locked && chance >= targetChance) {
+                break;
+            }
+            int foundSlot = -1;
+            for (int i = 0; i < 36; i++) {
+                ItemStack s = inv.getItem(i);
+                if (s.isEmpty()) {
+                    continue;
+                }
+                Item item = s.getItem();
+                if (item instanceof ProgressionPillItem pp && !pp.isTicket() && pp.canApply(data)) {
+                    foundSlot = i;
+                    break;
+                }
+                if (recItem != null && s.is(recItem)) {
+                    foundSlot = i;
+                    break;
+                }
+            }
+            if (foundSlot < 0) {
+                break;
+            }
+            ItemStack stack = inv.getItem(foundSlot);
+            String pillName = stack.getHoverName().getString();
+            int beforeCount = stack.getCount();
+            int beforePills = data.progression().pills();
+            ItemStack after = stack.getItem().finishUsingItem(stack, aiPlayer.level(), aiPlayer);
+            inv.setItem(foundSlot, after);
+            if (after.getCount() < beforeCount || data.progression().pills() > beforePills) {
+                eaten++;
+                lastPillName = pillName;
+                CapabilityEvents.syncToClient(aiPlayer);
+            } else {
+                break;
+            }
+        }
+
+        if (eaten > 0) {
+            double newChance = BreakthroughChance.displayTotal(data);
+            String msg = String.format(Locale.ROOT,
+                    "自动服用了 %d 颗「%s」，当前突破成功率提升至 %.1f%%！",
+                    eaten, lastPillName.isEmpty() ? "突破丹" : lastPillName, newChance);
+            aiPlayer.showSpeechBubble(msg, 130);
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal(
+                        "[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.GREEN));
+            }
+        }
+        return eaten;
+    }
+
+    private static boolean consumeOneItemFromBag(AiPlayerEntity aiPlayer, Inventory inv, Item target) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getItem(i);
+            if (!s.isEmpty() && s.is(target)) {
+                int before = s.getCount();
+                ItemStack after = s.getItem().finishUsingItem(s, aiPlayer.level(), aiPlayer);
+                inv.setItem(i, after);
+                CapabilityEvents.syncToClient(aiPlayer);
+                return after.getCount() < before;
+            }
+        }
+        return false;
+    }
+
+    private static ServerPlayer resolveHumanOwner(AiPlayerEntity aiPlayer) {
+        if (aiPlayer == null || aiPlayer.getServer() == null || aiPlayer.ownerId() == null) {
+            return null;
+        }
+        ServerPlayer sp = aiPlayer.getServer().getPlayerList().getPlayer(aiPlayer.ownerId());
+        return (sp != null && !(sp instanceof AiPlayerEntity)) ? sp : null;
     }
 
     private static TaskState stateOf(CompanionAgent companion) {
@@ -1771,5 +2066,7 @@ public final class XiaoxiangActionHandler {
         boolean notifiedBreakthrough;
         boolean breakthroughTriggered;
         String realmBeforeBreakthrough;
+        int failuresBeforeBreakthrough;
+        double chanceBeforeBreakthrough;
     }
 }

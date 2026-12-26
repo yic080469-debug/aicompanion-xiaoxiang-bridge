@@ -18,6 +18,7 @@ import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
 import com.aicompanion.xiaoxiang.network.XiaoxiangNetwork;
+import com.xiaoxiang.cultivation.cultivation.BreakthroughChance;
 import com.xiaoxiang.cultivation.cultivation.CultivationCapability;
 import com.xiaoxiang.cultivation.cultivation.CultivationData;
 import com.xiaoxiang.cultivation.cultivation.QiElement;
@@ -618,6 +619,8 @@ public final class CompanionRosterService {
         long prog = 0L;
         long maxProg = 100L;
         boolean canBreak = false;
+        float breakthroughChance = 0.0F;
+        String breakthroughHint = "";
         boolean meditating = false;
         boolean onCushion = false;
         boolean inTribulation = false;
@@ -663,6 +666,16 @@ public final class CompanionRosterService {
                     prog = data.getCultivationProgress();
                     maxProg = Math.max(1L, data.getMaxCultivation());
                     canBreak = data.canBreakthrough();
+                    breakthroughChance = (float) BreakthroughChance.displayTotal(data);
+                    String blocker = XiaoxiangActionHandler.describeBreakthroughBlocker(ap, data);
+                    if (!blocker.isEmpty()) {
+                        breakthroughHint = blocker;
+                    } else if (breakthroughChance < 80.0F) {
+                        String pill = XiaoxiangActionHandler.recommendedBreakthroughPillName(data);
+                        if (!pill.isEmpty()) {
+                            breakthroughHint = "放「" + pill + "」进背包可自动服丹（每颗+5%成功率）";
+                        }
+                    }
                     meditating = data.isMeditating();
                     inTribulation = data.isInTribulation();
                     tribRemaining = data.getTribulationStrikesRemaining();
@@ -722,6 +735,8 @@ public final class CompanionRosterService {
                 prog,
                 maxProg,
                 canBreak,
+                breakthroughChance,
+                breakthroughHint,
                 meditating,
                 onCushion,
                 inTribulation,

@@ -36,6 +36,8 @@ public record S2CRosterSnapshotPacket(
             long cultivationProgress,
             long maxCultivation,
             boolean canBreakthrough,
+            float breakthroughChancePct,
+            String breakthroughHint,
             boolean meditating,
             boolean onCushion,
             boolean inTribulation,
@@ -75,6 +77,8 @@ public record S2CRosterSnapshotPacket(
             buf.writeVarLong(cultivationProgress);
             buf.writeVarLong(maxCultivation);
             buf.writeBoolean(canBreakthrough);
+            buf.writeFloat(breakthroughChancePct);
+            buf.writeUtf(safe(breakthroughHint), 128);
             buf.writeBoolean(meditating);
             buf.writeBoolean(onCushion);
             buf.writeBoolean(inTribulation);
@@ -116,6 +120,8 @@ public record S2CRosterSnapshotPacket(
                     buf.readVarLong(),
                     buf.readVarLong(),
                     buf.readBoolean(),
+                    buf.readFloat(),
+                    buf.readUtf(128),
                     buf.readBoolean(),
                     buf.readBoolean(),
                     buf.readBoolean(),
