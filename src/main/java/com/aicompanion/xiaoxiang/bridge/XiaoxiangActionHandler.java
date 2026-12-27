@@ -112,6 +112,7 @@ public final class XiaoxiangActionHandler {
         STATES.remove(companion.asEntity().getUUID());
         XiaoxiangRefiningService.clearState(companion);
         XiaoxiangFarmAndSectService.clearState(companion);
+        XiaoxiangLootAndStashService.clearActiveRun(companion);
         if (companion instanceof AiPlayerEntity aiPlayer) {
             if (aiPlayer.getVehicle() instanceof SeatEntity) {
                 aiPlayer.stopRiding();
@@ -169,6 +170,8 @@ public final class XiaoxiangActionHandler {
             case "sediment", "sedimentation" -> handleSediment(companion, arg, owner, finish);
             case "sect_shop", "sectshop", "sect_book", "sectbook" -> handleSectShop(companion, level, owner, finish);
             case "buy_book", "buybook" -> handleBuyBook(companion, level, owner, finish);
+            case "loot", "chest", "treasure" -> XiaoxiangLootAndStashService.handleLoot(companion, actionAge, level, owner, finish);
+            case "stash", "store", "deposit" -> XiaoxiangLootAndStashService.handleStash(companion, level, owner, finish);
             case "squad", "team" -> XiaoxiangSquadService.executeSquadCommand(companion, verb, arg, level, owner, finish);
             case "squad_auto" -> handleSquadAuto(companion, arg, owner, finish);
             case "craft" -> {

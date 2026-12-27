@@ -119,6 +119,18 @@ public final class XiaoxiangRuleMatcher {
                     "xx:buy_book",
                     errorSummary);
         }
+        if (containsAny(input, List.of("找宝箱", "摸宝箱", "摸箱子", "摸奖励箱", "找奖励箱", "开宝箱", "探宝", "搜宝箱", "loot chest", "find treasure"))) {
+            return decision(
+                    AiLocale.tr(zh, "好！我这就搜寻周围未开启的奖励箱和遗迹宝箱去探宝摸箱！", "Searching for unopened reward chests nearby!"),
+                    "xx:loot",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("存箱子", "归仓", "把东西放箱子", "把战利品放箱子", "存战利品", "清理背包", "清包", "stash loot", "deposit loot"))) {
+            return decision(
+                    AiLocale.tr(zh, "好，我这就把背包和储物袋里的多余战利品按同类存进附近箱子里！", "Stashing surplus loot into nearby home chests!"),
+                    "xx:stash",
+                    errorSummary);
+        }
 
         // 3. Meditation / Cushion
         if (containsAny(input, List.of(
@@ -475,6 +487,8 @@ public final class XiaoxiangRuleMatcher {
         if (containsAny(tail, List.of("沉淀"))) return "sediment:now";
         if (containsAny(tail, List.of("穿装", "换装"))) return "equip";
         if (containsAny(tail, List.of("参悟", "学功法"))) return "study";
+        if (containsAny(tail, List.of("宝箱", "奖励箱", "摸箱", "探宝"))) return "loot";
+        if (containsAny(tail, List.of("存箱", "归仓", "清包", "存战利品"))) return "stash";
         if (tail.contains("刷") && !tail.contains("好感")) {
             String mob = extractAfter(tail, List.of("去刷", "刷点", "刷"));
             if (!mob.isEmpty()) {

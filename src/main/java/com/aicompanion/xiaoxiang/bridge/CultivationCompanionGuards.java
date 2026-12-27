@@ -588,6 +588,7 @@ public final class CultivationCompanionGuards {
         XiaoxiangFlightAndSwordService.clearState(id);
         XiaoxiangCombatTactics.clearFor(id);
         XiaoxiangSquadService.clearFor(id);
+        XiaoxiangLootAndStashService.clearFor(id);
     }
 
     @SubscribeEvent
@@ -601,6 +602,7 @@ public final class CultivationCompanionGuards {
         XiaoxiangActionHandler.clearBreakthroughCaches(null);
         XiaoxiangCombatTactics.clearFor(null);
         XiaoxiangSquadService.clearFor(null);
+        XiaoxiangLootAndStashService.clearFor(null);
     }
 
     @SubscribeEvent
@@ -678,6 +680,10 @@ public final class CultivationCompanionGuards {
                 applyOutOfCombatQiRegen(aiPlayer);
                 if (nowTick % 400 == 0) {
                     CompanionStudyService.autoEquipRealTreasuresFromBag(aiPlayer);
+                }
+                if (nowTick % 600 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
+                    ServerPlayer stashOwner = resolveReadyOwner(server, aiPlayer.ownerId());
+                    XiaoxiangLootAndStashService.tryAutoCompactAndStash(aiPlayer, sl, stashOwner, nowTick);
                 }
                 if (nowTick % 200 == 0) {
                     ServerPlayer sectOwner = resolveReadyOwner(server, aiPlayer.ownerId());

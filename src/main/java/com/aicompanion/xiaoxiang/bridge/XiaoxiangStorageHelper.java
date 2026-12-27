@@ -72,6 +72,48 @@ public final class XiaoxiangStorageHelper {
             return equippedBagSource != null;
         }
 
+        public ItemSource storageBagSource() {
+            return equippedBagSource;
+        }
+
+        public int countFreeStorageBagSlots() {
+            if (equippedBagSource == null) {
+                return 0;
+            }
+            int free = 0;
+            int slots = equippedBagSource.slotCount();
+            for (int i = 0; i < slots; i++) {
+                if (equippedBagSource.peekSlot(i).isEmpty()) {
+                    free++;
+                }
+            }
+            return free;
+        }
+
+        public List<ItemSource> worldChestSources() {
+            List<ItemSource> chests = new ArrayList<>();
+            for (ItemSource s : sources) {
+                if (s.isWorldChest()) {
+                    chests.add(s);
+                }
+            }
+            return chests;
+        }
+
+        public static boolean sourceContainsItem(ItemSource src, ItemStack probe) {
+            if (src == null || probe == null || probe.isEmpty()) {
+                return false;
+            }
+            int slots = src.slotCount();
+            for (int i = 0; i < slots; i++) {
+                ItemStack cur = src.peekSlot(i);
+                if (!cur.isEmpty() && cur.is(probe.getItem())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public int countMatching(Predicate<ItemStack> predicate) {
             int total = 0;
             for (ItemSource src : sources) {
@@ -259,7 +301,8 @@ public final class XiaoxiangStorageHelper {
                     || be instanceof AbstractFurnaceBlockEntity
                     || be instanceof BrewingStandBlockEntity
                     || be instanceof HopperBlockEntity
-                    || be instanceof BeaconBlockEntity) {
+                    || be instanceof BeaconBlockEntity
+                    || XiaoxiangLootAndStashService.isWildRewardChestBlockEntity(be)) {
                 continue;
             }
             BlockState state = level.getBlockState(imm);

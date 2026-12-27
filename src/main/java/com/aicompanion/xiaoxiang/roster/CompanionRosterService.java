@@ -260,6 +260,8 @@ public final class CompanionRosterService {
             case "xx:pill" -> "服用背包丹药/灵石";
             case "xx:formation:inspect" -> "查看附近阵盘状态";
             case "xx:autobuild" -> "自动补全附近丹炉/器炉";
+            case "xx:loot" -> "探宝搜寻未开奖励箱";
+            case "xx:stash" -> "将多余战利品分类归仓存箱";
             default -> target.startsWith("xx:spell")
                     ? "施放修仙法术"
                     : (target.startsWith("xx:hunt:") ? "狩猎刷料：" + target.substring(8) : target);

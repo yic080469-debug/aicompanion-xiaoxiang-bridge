@@ -476,6 +476,18 @@ public final class XiaoxiangSquadService {
                 }
             }
 
+            // Priority 0.5: Unopened Lootr chest right nearby (even while exploring!) -> claim free per-player share!
+            if (mate instanceof AiPlayerEntity map && idleDuration >= 80
+                    && XiaoxiangLootAndStashService.countTotalFreeSlots(map, level) > 2) {
+                XiaoxiangLootAndStashService.RewardTarget lootrChest =
+                        XiaoxiangLootAndStashService.findNearestRewardChest(map, level, 20, 8, true);
+                if (lootrChest != null) {
+                    dispatchAutoChore(leader, leaderName, map, "loot", "开启附近 Lootr 独立宝箱", level, owner, nowTick);
+                    dispatchedThisTick++;
+                    continue;
+                }
+            }
+
             // Only assign stationary base chores when the owner isn't actively travelling across the map
             if (!ownerStationary || idleDuration < IDLE_BEFORE_CHORE_TICKS) {
                 continue;
@@ -484,6 +496,14 @@ public final class XiaoxiangSquadService {
             if (mate instanceof AiPlayerEntity map) {
                 CultivationData mData = CultivationCapability.get((Player) map).orElse(null);
                 if (mData == null || mData.isSoulState()) {
+                    continue;
+                }
+
+                // Priority 0.8: Bag nearly full near home chests -> auto-stash into base chests
+                if (XiaoxiangStorageHelper.countFreeMainSlots(map) <= 6
+                        && !XiaoxiangStorageHelper.findNearbyChestSources(level, map.blockPosition(), 10).isEmpty()) {
+                    dispatchAutoChore(leader, leaderName, map, "stash", "将满袋战利品归仓存箱", level, owner, nowTick);
+                    dispatchedThisTick++;
                     continue;
                 }
 
@@ -760,6 +780,8 @@ public final class XiaoxiangSquadService {
         if (low.equals("交易") || low.equals("看摊位")) return "xx:trade";
         if (low.equals("开阵")) return "xx:formation:on";
         if (low.equals("关阵")) return "xx:formation:off";
+        if (low.equals("探宝") || low.equals("摸箱") || low.equals("摸箱子") || low.equals("找宝箱")) return "xx:loot";
+        if (low.equals("归仓") || low.equals("存箱子") || low.equals("存箱")) return "xx:stash";
         if (low.startsWith("刷") && clean.length() > 1) return "xx:hunt:" + clean.substring(1).strip();
         return "xx:" + clean;
     }
@@ -781,6 +803,8 @@ public final class XiaoxiangSquadService {
         if (low.startsWith("xx:trade")) return "修士交易";
         if (low.startsWith("xx:sell")) return "出售杂物换灵石";
         if (low.startsWith("xx:formation")) return "操作阵盘";
+        if (low.startsWith("xx:loot")) return "探宝摸奖励箱";
+        if (low.startsWith("xx:stash")) return "归仓存进据点箱子";
         return xxTarget;
     }
 

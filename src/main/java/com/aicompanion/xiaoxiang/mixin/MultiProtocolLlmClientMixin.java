@@ -7,6 +7,7 @@ import com.aicompanion.llm.ChatMessage;
 import com.aicompanion.llm.MultiProtocolLlmClient;
 import com.aicompanion.security.SensoryObservation;
 import com.aicompanion.security.UnderlyingCodeSnapshot;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangGoalPlanner;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangPromptGuide;
 import com.google.gson.Gson;
@@ -47,8 +48,9 @@ public abstract class MultiProtocolLlmClientMixin {
             if (first == null || first.role() != ChatMessage.Role.SYSTEM) {
                 return;
             }
+            String cleanedBase = XiaoxiangGoalPlanner.sanitizeSystemPromptForCultivation(first.content(), zh);
             String guide = XiaoxiangPromptGuide.guide(zh);
-            messages.set(0, new ChatMessage(ChatMessage.Role.SYSTEM, first.content() + "\n" + guide));
+            messages.set(0, new ChatMessage(ChatMessage.Role.SYSTEM, cleanedBase + "\n" + guide));
         } catch (Throwable ignored) {
             // Keep base LLM prompt intact on any error
         }

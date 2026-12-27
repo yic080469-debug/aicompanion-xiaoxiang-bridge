@@ -170,6 +170,10 @@ public final class XiaoxiangAiCommands {
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_shop")))
                         .then(Commands.literal("buybook")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:buy_book")))
+                        .then(Commands.literal("loot")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:loot")))
+                        .then(Commands.literal("stash")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:stash")))
                         .then(Commands.literal("zhenyuan")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:zhenyuan:now"))
                                 .then(Commands.argument("style", StringArgumentType.greedyString()).executes(ctx ->

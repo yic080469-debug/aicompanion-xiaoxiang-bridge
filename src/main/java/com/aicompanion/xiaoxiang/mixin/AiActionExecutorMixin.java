@@ -8,6 +8,7 @@ import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangGoalPlanner;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangSmartCraftService;
 import java.util.Locale;
 import java.util.Set;
@@ -170,6 +171,15 @@ public abstract class AiActionExecutorMixin {
     private void xx$smartModdedCraft(ServerLevel level, ServerPlayer owner, CallbackInfo ci) {
         if (this.action == null || this.action.target() == null) {
             return;
+        }
+        try {
+            if (XiaoxiangGoalPlanner.shouldBlockRedundantToolCraft(this.companion, this.action.target())) {
+                this.companion.setTaskStatusText("");
+                this.finish();
+                ci.cancel();
+                return;
+            }
+        } catch (Throwable ignored) {
         }
         String norm = this.action.target().strip().toLowerCase(Locale.ROOT);
         if (norm.isEmpty() || norm.equals("upgrade_tools") || norm.equals("upgrade") || norm.equals("tools")

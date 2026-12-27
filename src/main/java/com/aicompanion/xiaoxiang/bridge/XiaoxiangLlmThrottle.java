@@ -165,8 +165,10 @@ public final class XiaoxiangLlmThrottle {
         }
         String low = input.toLowerCase(Locale.ROOT);
         return low.contains("autonomous play turn")
+                || low.contains("autonomous cultivation turn")
                 || low.contains("independent minecraft co-op player")
                 || low.contains("自主游玩")
+                || low.contains("自主修仙回合")
                 || low.contains("自主行动")
                 || low.contains("独立联机")
                 || low.contains("replytext")

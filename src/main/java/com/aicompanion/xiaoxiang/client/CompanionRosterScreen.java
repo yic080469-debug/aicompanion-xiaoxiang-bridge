@@ -631,16 +631,20 @@ public final class CompanionRosterScreen extends Screen {
             this.addRenderableWidget(nextS);
         }
 
-        // Footer bar (4 roomy buttons)
-        Button bagBtn = addRowButton(Component.literal("打开背包"), footerY, 0, 4, b ->
+        // Footer bar (5 practical buttons including Loot Chests & Smart Stash)
+        Button lootBtn = addRowButton(Component.literal("探宝摸箱").withStyle(ChatFormatting.GOLD), footerY, 0, 5, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "loot")));
+        lootBtn.active = online;
+        Button stashBtn = addRowButton(Component.literal("归仓存箱").withStyle(ChatFormatting.AQUA), footerY, 1, 5, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "stash")));
+        stashBtn.active = online;
+        Button bagBtn = addRowButton(Component.literal("打开背包"), footerY, 2, 5, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
         bagBtn.active = online;
-        Button autoEqBtn = addRowButton(Component.literal("自动穿装").withStyle(ChatFormatting.GREEN), footerY, 1, 4, b ->
+        Button autoEqBtn = addRowButton(Component.literal("自动穿装").withStyle(ChatFormatting.GREEN), footerY, 3, 5, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "AUTO_EQUIP_BEST")));
         autoEqBtn.active = online;
-        addRowButton(Component.literal("刷新状态"), footerY, 2, 4, b ->
-                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster()));
-        addRowButton(Component.literal("返回列表"), footerY, 3, 4, b -> {
+        addRowButton(Component.literal("返回列表"), footerY, 4, 5, b -> {
             this.mode = Mode.LIST;
             this.rebuildWidgets();
         });

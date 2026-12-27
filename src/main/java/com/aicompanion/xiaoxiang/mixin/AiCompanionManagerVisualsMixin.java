@@ -6,9 +6,11 @@ import com.aicompanion.entity.AiCompanionEntity;
 import com.aicompanion.entity.AiCompanionManager;
 import com.aicompanion.entity.AiPlayerEntity;
 import com.aicompanion.entity.CompanionAgent;
+import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangGoalPlanner;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangSquadService;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -190,6 +193,32 @@ public abstract class AiCompanionManagerVisualsMixin {
             ProtectedBlockStore.handleChatProhibition(player, message);
         } catch (Throwable ignored) {
         }
+    }
+
+    @Inject(method = "nextSurvivalStep", at = @At("HEAD"), cancellable = true)
+    private static void xx$useCultivationNextStep(
+            CompanionAgent companion, ServerLevel level, CallbackInfoReturnable<AiActionCommand> cir) {
+        try {
+            if (companion != null && level != null) {
+                cir.setReturnValue(XiaoxiangGoalPlanner.nextCultivationStep(companion, level));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @ModifyVariable(
+            method = "startTurn(Lcom/aicompanion/entity/AiCompanionManager$WorldRuntime;Lnet/minecraft/server/level/ServerPlayer;Lcom/aicompanion/entity/CompanionAgent;Ljava/lang/String;ZZZZZ)V",
+            at = @At("HEAD"),
+            argsOnly = true,
+            ordinal = 0)
+    private String xx$replaceVanillaAutonomousPrompt(String input) {
+        try {
+            if (XiaoxiangLlmThrottle.isInternalAutonomousPrompt(input)) {
+                return XiaoxiangGoalPlanner.cultivationAutonomousPrompt(input);
+            }
+        } catch (Throwable ignored) {
+        }
+        return input;
     }
 
     @Inject(

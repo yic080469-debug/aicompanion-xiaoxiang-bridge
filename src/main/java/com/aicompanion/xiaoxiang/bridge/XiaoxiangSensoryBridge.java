@@ -147,6 +147,11 @@ public final class XiaoxiangSensoryBridge {
             lines.add(sanitize(squadLine));
         }
 
+        // 3E. Reward chest radar (Lootr + wild structure chests), adventure landmarks & 3-tier storage space
+        for (String lootLine : XiaoxiangLootAndStashService.collectLootAndStorageLines(companion, serverLevel, zh)) {
+            lines.add(sanitize(lootLine));
+        }
+
         // 4. Cultivation bag summary + matching alchemy recipe hints
         String supplyAndRecipes = summarizeSuppliesAndRecipes(serverLevel, companion, zh);
         if (!supplyAndRecipes.isEmpty()) {
