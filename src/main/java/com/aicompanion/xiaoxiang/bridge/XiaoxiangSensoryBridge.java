@@ -194,11 +194,14 @@ public final class XiaoxiangSensoryBridge {
         }
         String spellStr = spells.isEmpty() ? (zh ? "无" : "none") : String.join("、", spells);
 
+        String zySummary = XiaoxiangZhenyuanService.buildCompactSummary(data);
+
         if (zh) {
             return realm
                     + "，修为" + prog + "之" + maxProg + "(" + pct + "%"
                     + (data.canBreakthrough() ? "可突破" : "") + ")"
                     + "，灵气" + data.getCurrentQi() + "之" + data.getMaxQi()
+                    + "，" + zySummary
                     + "，灵根" + rootName
                     + "，宗门[" + sectTag + "]"
                     + "，功法[" + techStr + "]"

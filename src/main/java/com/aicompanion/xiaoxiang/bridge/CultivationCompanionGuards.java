@@ -645,6 +645,14 @@ public final class CultivationCompanionGuards {
             }
         }
 
+        if (nowTick % 20 == 0) {
+            for (ServerPlayer sp : List.copyOf(server.getPlayerList().getPlayers())) {
+                if (sp instanceof AiPlayerEntity aiPlayer && aiPlayer.isAlive()) {
+                    XiaoxiangZhenyuanService.tickOneSecondSedimentation(aiPlayer);
+                }
+            }
+        }
+
         if (nowTick % 40 != 0) {
             return;
         }
@@ -664,16 +672,29 @@ public final class CultivationCompanionGuards {
                 }
                 ensureOriginInitialized(aiPlayer);
                 CompanionStudyService.studyInventory(aiPlayer, null, false);
+                XiaoxiangZhenyuanService.autoAllocateZhenyuan(aiPlayer, null, false);
                 applyOutOfCombatQiRegen(aiPlayer);
+                if (nowTick % 400 == 0) {
+                    CompanionStudyService.autoEquipRealTreasuresFromBag(aiPlayer);
+                }
                 if (nowTick % 200 == 0) {
                     ServerPlayer sectOwner = resolveReadyOwner(server, aiPlayer.ownerId());
                     if (sectOwner != null) {
                         XiaoxiangFarmAndSectService.syncCompanionToOwnerSect(aiPlayer, sectOwner, false);
                     }
                 }
+                if (nowTick % 1800 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
+                    ServerPlayer owner = resolveReadyOwner(server, aiPlayer.ownerId());
+                    XiaoxiangGrowthService.tryExchangeSectBooks(aiPlayer, sl, owner, false);
+                }
+                if (nowTick % 2400 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
+                    ServerPlayer owner = resolveReadyOwner(server, aiPlayer.ownerId());
+                    XiaoxiangGrowthService.tryAutoBuyNearbyBooks(aiPlayer, sl, owner, false);
+                }
                 if (nowTick % 120 == 0 && aiPlayer.level() instanceof ServerLevel sl) {
                     CultivationCapability.get((Player) aiPlayer).ifPresent(data -> {
-                        if (data.canBreakthrough()) {
+                        if (data.canBreakthrough()
+                                && !XiaoxiangZhenyuanService.shouldDeferAutoBreakthroughForSediment(aiPlayer, data)) {
                             AiActionCommand cur = aiPlayer.action();
                             boolean idleOrFollow = cur == null
                                     || cur.type() == AiActionCommand.ActionType.FOLLOW_PLAYER

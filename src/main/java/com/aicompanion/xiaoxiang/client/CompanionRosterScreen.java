@@ -412,10 +412,11 @@ public final class CompanionRosterScreen extends Screen {
             return;
         }
 
-        // Row 1..Row 3: 12 one-click cultivation & sect quick action buttons (3x4 compact grid)
+        // Row 1..Row 4: 16 one-click cultivation, sect & growth strategy buttons (4x4 compact grid)
         int row1Y = this.top + 85;
         int row2Y = row1Y + 19;
         int row3Y = row2Y + 19;
+        int row4Y = row3Y + 19;
         boolean online = entry.spawned();
 
         Component medLabel = entry.meditating()
@@ -486,6 +487,25 @@ public final class CompanionRosterScreen extends Screen {
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "sect_task")));
         sectTaskBtn.active = online;
 
+        Button zhenyuanBtn = addCompactRowButton(formatZhenyuanStyleLabel(entry.zhenyuanStyle()), row4Y, 0, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "zhenyuan:cycle")));
+        zhenyuanBtn.active = online;
+
+        Component sedLabel = entry.autoSediment()
+                ? Component.literal("自动沉淀:开").withStyle(ChatFormatting.GREEN)
+                : Component.literal("自动沉淀:关").withStyle(ChatFormatting.GRAY);
+        Button sedBtn = addCompactRowButton(sedLabel, row4Y, 1, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "sediment:toggle")));
+        sedBtn.active = online;
+
+        Button sectShopBtn = addCompactRowButton(Component.literal("宗门淘书").withStyle(ChatFormatting.GOLD), row4Y, 2, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "sect_shop")));
+        sectShopBtn.active = online;
+
+        Button stanceBtn = addCompactRowButton(formatStanceButtonLabel(entry.combatStance()), row4Y, 3, 4, b ->
+                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "stance:cycle")));
+        stanceBtn.active = online;
+
         // Learned Techniques paginated grid (left-click: equip / promote to main; Shift+click: unequip)
         Map<String, Integer> equippedRank = new HashMap<>();
         List<String> eqList = entry.equippedTechniques();
@@ -495,7 +515,7 @@ public final class CompanionRosterScreen extends Screen {
 
         int innerX = this.left + 6;
         int innerW = this.panelWidth - 12;
-        int techHeaderY = row3Y + 20;
+        int techHeaderY = row4Y + 20;
         int techStartY = techHeaderY + 11;
         List<String> learnedTechs = entry.learnedTechniques();
         int techCols = 3;
@@ -599,25 +619,31 @@ public final class CompanionRosterScreen extends Screen {
             this.addRenderableWidget(nextS);
         }
 
-        // Footer bar (5 buttons including backpack & combat stance toggle)
-        Button bagBtn = addRowButton(Component.literal("打开背包"), footerY, 0, 5, b ->
+        // Footer bar (4 roomy buttons)
+        Button bagBtn = addRowButton(Component.literal("打开背包"), footerY, 0, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "OPEN_BACKPACK")));
         bagBtn.active = online;
-        Button autoEqBtn = addRowButton(Component.literal("自动穿装").withStyle(ChatFormatting.GREEN), footerY, 1, 5, b ->
+        Button autoEqBtn = addRowButton(Component.literal("自动穿装").withStyle(ChatFormatting.GREEN), footerY, 1, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder(entry.slotId(), entry.entityId(), "AUTO_EQUIP_BEST")));
         autoEqBtn.active = online;
-
-        Component stanceLabel = formatStanceButtonLabel(entry.combatStance());
-        Button stanceBtn = addRowButton(stanceLabel, footerY, 2, 5, b ->
-                XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.cultivationCmd(entry.slotId(), entry.entityId(), "stance:cycle")));
-        stanceBtn.active = online;
-
-        addRowButton(Component.literal("刷新状态"), footerY, 3, 5, b ->
+        addRowButton(Component.literal("刷新状态"), footerY, 2, 4, b ->
                 XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster()));
-        addRowButton(Component.literal("返回列表"), footerY, 4, 5, b -> {
+        addRowButton(Component.literal("返回列表"), footerY, 3, 4, b -> {
             this.mode = Mode.LIST;
             this.rebuildWidgets();
         });
+    }
+
+    private static Component formatZhenyuanStyleLabel(String styleId) {
+        String s = styleId == null ? "" : styleId.toUpperCase(Locale.ROOT);
+        return switch (s) {
+            case "TANK" -> Component.literal("流派:保命").withStyle(ChatFormatting.GREEN);
+            case "SWORD" -> Component.literal("流派:剑修").withStyle(ChatFormatting.RED);
+            case "SPELL" -> Component.literal("流派:法修").withStyle(ChatFormatting.LIGHT_PURPLE);
+            case "BALANCED" -> Component.literal("流派:均衡").withStyle(ChatFormatting.AQUA);
+            case "MANUAL" -> Component.literal("流派:手动").withStyle(ChatFormatting.GRAY);
+            default -> Component.literal("流派:智能").withStyle(ChatFormatting.GOLD);
+        };
     }
 
     private static Component formatStanceButtonLabel(String stanceId) {
@@ -1043,19 +1069,16 @@ public final class CompanionRosterScreen extends Screen {
         graphics.drawString(this.font, fitText(qiText, rightW - 8), rightX + 5, barTop + 4,
                 e.onCushion() ? 0x66FFAA : 0xB8E4FF);
 
-        // Equipment summary, sect contribution & ambient qi element strip
+        // Zhenyuan 5-stats, sect contribution & equipment summary strip
         int eqBarY = this.top + 56;
         graphics.fill(this.left, eqBarY, this.right, eqBarY + 13, 0xCC182032);
         String sectText = (e.sectSummary() == null || e.sectSummary().isBlank()) ? "散修" : e.sectSummary();
-        String stanceText = "DEFENSIVE".equalsIgnoreCase(e.combatStance()) ? "保守保命"
-                : ("AGGRESSIVE".equalsIgnoreCase(e.combatStance()) ? "主动清怪" : "均衡护道");
-        String eqLine = String.format(Locale.ROOT, "姿态:%s | 宗门:%s | 装备:%s | 灵气:%s(%.1f/s)",
-                stanceText,
+        String zyText = (e.zhenyuanSummary() == null || e.zhenyuanSummary().isBlank()) ? "真元:未初始化" : e.zhenyuanSummary();
+        String eqLine = String.format(Locale.ROOT, "%s | 宗门:%s | %s",
+                zyText,
                 sectText,
-                e.equipmentSummary().isBlank() ? "暂无" : e.equipmentSummary(),
-                e.dominantQiElement().isBlank() ? "纯灵" : e.dominantQiElement(),
-                e.ambientQiPerSec());
-        graphics.drawString(this.font, fitText(eqLine, this.panelWidth - 12), this.left + 6, eqBarY + 2, 0xE2C8FF);
+                e.equipmentSummary().isBlank() ? "无装备" : e.equipmentSummary());
+        graphics.drawString(this.font, fitText(eqLine, this.panelWidth - 12), this.left + 6, eqBarY + 2, 0xFFE6C8FF);
 
         // Feedback / guide banner
         int bannerY = this.top + 70;
@@ -1064,16 +1087,16 @@ public final class CompanionRosterScreen extends Screen {
                 ? this.localFeedback
                 : (!e.breakthroughHint().isBlank()
                         ? "破境提示：" + e.breakthroughHint() + "（修为满后条件满足会自动尝试突破！）"
-                        : "点「蒲团打坐」会自动找灵气最浓蒲团修炼，修为满后满足条件自动突破；点「查看/换装备」可拖放换装！");
+                        : "点「流派」自动加真元、「自动沉淀」夯实根基、「宗门淘书」用贡献换高阶功法法术！");
         int bannerColor = !this.localFeedback.isBlank()
                 ? 0x66FFAA
                 : (btBlocked ? 0xFFCC66 : 0xB0C4DE);
         graphics.drawString(this.font, fitText(msg, this.panelWidth - 12), this.left + 6, bannerY + 2, bannerColor);
 
-        // Section headers for Techniques and Spells (aligned with 3-row quick-action grid)
+        // Section headers for Techniques and Spells (aligned with 4-row quick-action grid)
         int footerY = this.height - 26;
-        int row3Y = this.top + 85 + 38;
-        int techHeaderY = row3Y + 20;
+        int row4Y = this.top + 85 + 57;
+        int techHeaderY = row4Y + 20;
         int techStartY = techHeaderY + 11;
         int maxTechRows = computeMaxTechRows(techStartY, footerY);
         int techPerPage = maxTechRows * 3;

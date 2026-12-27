@@ -16,6 +16,8 @@ import com.aicompanion.xiaoxiang.bridge.CompanionStudyService;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangGrowthService;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangZhenyuanService;
 import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
 import com.aicompanion.xiaoxiang.network.S2CRosterSnapshotPacket;
@@ -143,6 +145,89 @@ public final class CompanionRosterService {
                     : XiaoxiangCombatTactics.setStanceForSlot(key, XiaoxiangCombatTactics.CombatStance.parse(stanceArg));
             String msg = "已将「" + specific.asEntity().getName().getString() + "」战斗姿态切换为：" + next.labelZh();
             player.sendSystemMessage(Component.literal("[AI战术] " + msg).withStyle(ChatFormatting.AQUA));
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
+        if (lowRaw.equals("zhenyuan") || lowRaw.equals("xx:zhenyuan")
+                || lowRaw.startsWith("zhenyuan:") || lowRaw.startsWith("xx:zhenyuan:")) {
+            String zArg = "";
+            int idx = raw.lastIndexOf(':');
+            if (idx >= 0 && !lowRaw.equals("xx:zhenyuan")) {
+                zArg = raw.substring(idx + 1).strip();
+            }
+            String key = (slotId != null && !slotId.isBlank()) ? slotId : XiaoxiangZhenyuanService.resolveSlotKey(specific);
+            String msg;
+            if ("now".equalsIgnoreCase(zArg) || "alloc".equalsIgnoreCase(zArg)) {
+                msg = specific instanceof AiPlayerEntity ap
+                        ? XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, player, true)
+                        : "离线灵侍无真元属性。";
+            } else {
+                XiaoxiangZhenyuanService.BuildStyle next = (zArg.isEmpty() || "cycle".equalsIgnoreCase(zArg))
+                        ? XiaoxiangZhenyuanService.cycleStyleForSlot(key)
+                        : XiaoxiangZhenyuanService.setStyleForSlot(key, XiaoxiangZhenyuanService.BuildStyle.parse(zArg));
+                String alloc = (specific instanceof AiPlayerEntity ap && next != XiaoxiangZhenyuanService.BuildStyle.MANUAL)
+                        ? XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, player, false)
+                        : "";
+                msg = "已将「" + specific.asEntity().getName().getString() + "」真元加点流派切换为："
+                        + next.labelZh() + (alloc.isBlank() ? "" : "（已自动分配待分配真元）");
+            }
+            player.sendSystemMessage(Component.literal("[AI真元] " + msg).withStyle(ChatFormatting.GOLD));
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
+        if (lowRaw.equals("sediment") || lowRaw.equals("xx:sediment")
+                || lowRaw.startsWith("sediment:") || lowRaw.startsWith("xx:sediment:")) {
+            if (!(specific instanceof AiPlayerEntity ap)) {
+                sendRosterSnapshot(player, false, false, "离线灵侍无法进行境界沉淀。");
+                return;
+            }
+            String sArg = "";
+            int idx = raw.lastIndexOf(':');
+            if (idx >= 0 && !lowRaw.equals("xx:sediment")) {
+                sArg = raw.substring(idx + 1).strip().toLowerCase(Locale.ROOT);
+            }
+            String key = (slotId != null && !slotId.isBlank()) ? slotId : XiaoxiangZhenyuanService.resolveSlotKey(ap);
+            String msg;
+            if ("now".equals(sArg)) {
+                msg = XiaoxiangZhenyuanService.sedimentAndAllocateNow(ap, player);
+            } else {
+                boolean nowOn = XiaoxiangZhenyuanService.toggleAutoSedimentForSlot(ap, key);
+                if (nowOn) {
+                    XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, player, false);
+                }
+                msg = nowOn
+                        ? "已为「" + ap.getName().getString() + "」开启自动境界沉淀（突破前会自动将修为沉淀为真元并按流派加点）！"
+                        : "已为「" + ap.getName().getString() + "」关闭自动境界沉淀（修为满后将直接突破）。";
+            }
+            player.sendSystemMessage(Component.literal("[AI沉淀] " + msg).withStyle(ChatFormatting.AQUA));
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
+        if (lowRaw.equals("sect_shop") || lowRaw.equals("xx:sect_shop")) {
+            if (!(specific instanceof AiPlayerEntity ap)) {
+                sendRosterSnapshot(player, false, false, "离线灵侍无法在宗门宝库淘书。");
+                return;
+            }
+            ServerLevel targetLevel = ap.level() instanceof ServerLevel sl ? sl : player.serverLevel();
+            String msg = XiaoxiangGrowthService.tryExchangeSectBooks(ap, targetLevel, player, true);
+            if (!msg.contains("从宗门宝库换得")) {
+                player.sendSystemMessage(Component.literal("[AI宗门] 「" + ap.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.YELLOW));
+            }
+            sendRosterSnapshot(player, false, false, msg);
+            return;
+        }
+        if (lowRaw.equals("buy_book") || lowRaw.equals("xx:buy_book")) {
+            if (!(specific instanceof AiPlayerEntity ap)) {
+                sendRosterSnapshot(player, false, false, "离线灵侍无法向修士购书。");
+                return;
+            }
+            ServerLevel targetLevel = ap.level() instanceof ServerLevel sl ? sl : player.serverLevel();
+            String msg = XiaoxiangGrowthService.tryAutoBuyNearbyBooks(ap, targetLevel, player, true);
+            if (!msg.contains("购得")) {
+                player.sendSystemMessage(Component.literal("[AI淘书] 「" + ap.getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.YELLOW));
+            }
             sendRosterSnapshot(player, false, false, msg);
             return;
         }
@@ -769,6 +854,9 @@ public final class CompanionRosterService {
         String refiningRank = "未入门";
         String sectSummary = "散修";
         String combatStance = XiaoxiangCombatTactics.getStanceForSlot(slotId).id();
+        String zhenyuanStyle = XiaoxiangZhenyuanService.getStyleForSlot(slotId).id();
+        boolean autoSediment = XiaoxiangZhenyuanService.isAutoSedimentForSlot(slotId);
+        String zhenyuanSummary = "真元:未初始化";
         boolean swordFlying = false;
         boolean canSwordFly = false;
         int techCap = 1;
@@ -826,6 +914,7 @@ public final class CompanionRosterService {
                     refiningRank = data.getRefiningRank().displayName().getString();
                     swordFlying = SwordFlightHandler.isActive(data);
                     canSwordFly = Spell.canUseAtRealm(Spell.SWORD_FLIGHT, data.getRealm());
+                    zhenyuanSummary = XiaoxiangZhenyuanService.buildCompactSummary(data);
                     String sId = data.getSectId();
                     if (sId != null && !sId.isBlank()) {
                         String sName = (data.getSectName() != null && !data.getSectName().isBlank()) ? data.getSectName() : sId;
@@ -904,6 +993,9 @@ public final class CompanionRosterService {
                 refiningRank,
                 sectSummary,
                 combatStance,
+                zhenyuanStyle,
+                autoSediment,
+                zhenyuanSummary,
                 swordFlying,
                 canSwordFly,
                 techCap,

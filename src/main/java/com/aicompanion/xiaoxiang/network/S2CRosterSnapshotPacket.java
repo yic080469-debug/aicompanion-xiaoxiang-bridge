@@ -54,6 +54,9 @@ public record S2CRosterSnapshotPacket(
             String refiningRank,
             String sectSummary,
             String combatStance,
+            String zhenyuanStyle,
+            boolean autoSediment,
+            String zhenyuanSummary,
             boolean swordFlying,
             boolean canSwordFly,
             int techniqueCapacity,
@@ -101,6 +104,9 @@ public record S2CRosterSnapshotPacket(
             buf.writeUtf(safe(refiningRank), 64);
             buf.writeUtf(safe(sectSummary), 96);
             buf.writeUtf(safe(combatStance), 24);
+            buf.writeUtf(safe(zhenyuanStyle), 24);
+            buf.writeBoolean(autoSediment);
+            buf.writeUtf(safe(zhenyuanSummary), 128);
             buf.writeBoolean(swordFlying);
             buf.writeBoolean(canSwordFly);
             buf.writeVarInt(techniqueCapacity);
@@ -150,6 +156,9 @@ public record S2CRosterSnapshotPacket(
                     buf.readUtf(64),
                     buf.readUtf(96),
                     buf.readUtf(24),
+                    buf.readUtf(24),
+                    buf.readBoolean(),
+                    buf.readUtf(128),
                     buf.readBoolean(),
                     buf.readBoolean(),
                     buf.readVarInt(),

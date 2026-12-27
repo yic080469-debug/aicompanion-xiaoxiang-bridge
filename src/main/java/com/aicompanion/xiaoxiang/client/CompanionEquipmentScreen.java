@@ -131,10 +131,7 @@ public final class CompanionEquipmentScreen extends AbstractContainerScreen<Comp
     @Override
     protected void renderLabels(@NotNull GuiGraphics graphics, int mouseX, int mouseY) {
         String header = "伙伴装备 · " + this.menu.companionName() + "（" + this.menu.realmSummary() + "）";
-        graphics.drawString(this.font, trimTo(header, 165), 6, 5, 0xFFFFD966, false);
-
-        String qiStr = String.format(Locale.ROOT, "灵气 %.1f/s", this.menu.syncedQiPerSec());
-        graphics.drawString(this.font, qiStr, this.imageWidth - this.font.width(qiStr) - 6, 5, 0xFF77DDFF, false);
+        graphics.drawString(this.font, trimTo(header, 178), 6, 5, 0xFFFFD966, false);
 
         graphics.drawString(this.font, "护甲/手部", 11, 24, 0xFF9EC2E6, false);
         graphics.drawString(this.font, "法宝 (4格)", 66, 24, 0xFF88CCFF, false);
@@ -150,8 +147,10 @@ public final class CompanionEquipmentScreen extends AbstractContainerScreen<Comp
         String techLine = "功:" + this.menu.mainTechniqueName();
         graphics.drawString(this.font, trimTo(techLine, 66), 181, 44, 0xFFFFD966, false);
 
-        // Bottom player inventory label
-        graphics.drawString(this.font, "我的背包（直接拖放或 Shift+点击 穿戴/替换）", 32, 134, 0xFFB8C8DC, false);
+        // Bottom player inventory label + ambient Qi readout (placed safely away from top-right sort-mod icons)
+        graphics.drawString(this.font, "我的背包（拖放/Shift+点击）", 8, 134, 0xFFB8C8DC, false);
+        String qiStr = String.format(Locale.ROOT, "灵气 %.1f/s", this.menu.syncedQiPerSec());
+        graphics.drawString(this.font, qiStr, this.imageWidth - this.font.width(qiStr) - 8, 134, 0xFF77DDFF, false);
     }
 
     @Override

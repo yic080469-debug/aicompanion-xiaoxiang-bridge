@@ -158,11 +158,27 @@ public final class XiaoxiangAiCommands {
                                                 "xx:farm:" + StringArgumentType.getString(ctx, "herb").strip()))))
                         .then(Commands.literal("sect")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect"))
+                                .then(Commands.literal("shop")
+                                        .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_shop")))
                                 .then(Commands.literal("task")
                                         .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_task"))
                                         .then(Commands.argument("arg", StringArgumentType.greedyString()).executes(ctx ->
                                                 dispatchXxAction(ctx.getSource().getPlayerOrException(),
                                                         "xx:sect_task:" + StringArgumentType.getString(ctx, "arg").strip())))))
+                        .then(Commands.literal("shop")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_shop")))
+                        .then(Commands.literal("buybook")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:buy_book")))
+                        .then(Commands.literal("zhenyuan")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:zhenyuan:now"))
+                                .then(Commands.argument("style", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:zhenyuan:" + StringArgumentType.getString(ctx, "style").strip()))))
+                        .then(Commands.literal("sediment")
+                                .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sediment:now"))
+                                .then(Commands.argument("mode", StringArgumentType.greedyString()).executes(ctx ->
+                                        dispatchXxAction(ctx.getSource().getPlayerOrException(),
+                                                "xx:sediment:" + StringArgumentType.getString(ctx, "mode").strip()))))
                         .then(Commands.literal("task")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_task"))
                                 .then(Commands.argument("arg", StringArgumentType.greedyString()).executes(ctx ->

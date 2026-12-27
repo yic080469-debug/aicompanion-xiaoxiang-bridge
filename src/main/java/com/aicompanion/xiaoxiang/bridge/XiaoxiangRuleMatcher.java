@@ -56,6 +56,52 @@ public final class XiaoxiangRuleMatcher {
                     errorSummary);
         }
 
+        // 2B. Zhenyuan Auto-Allocation, Realm Sedimentation & Autonomous Book Shopping
+        if (containsAny(input, List.of("关闭自动沉淀", "关掉自动沉淀", "关闭沉淀", "关掉沉淀", "停止沉淀", "别沉淀", "disable sediment"))) {
+            return decision(
+                    AiLocale.tr(zh, "明白，已关闭自动境界沉淀，修为满后将直接突破！", "Auto sedimentation disabled!"),
+                    "xx:sediment:off",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("开启自动沉淀", "打开自动沉淀", "开启沉淀", "自动沉淀", "enable sediment", "auto sediment"))) {
+            return decision(
+                    AiLocale.tr(zh, "好！已开启自动境界沉淀，突破前会先夯实根基把修为沉淀为真元并自动加点！", "Auto sedimentation enabled!"),
+                    "xx:sediment:on",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("境界沉淀", "沉淀真元", "沉淀一下", "立即沉淀", "sediment now"))) {
+            return decision(
+                    AiLocale.tr(zh, "我这就把当前富余修为沉淀为真元并按流派分配！", "Sedimenting excess cultivation into Zhenyuan now!"),
+                    "xx:sediment:now",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("真元加点", "自动加点", "分配真元", "真元流派", "切换流派", "加点流派", "allocate zhenyuan"))) {
+            String styleArg = "";
+            if (input.contains("保命") || input.contains("肉")) styleArg = "tank";
+            else if (input.contains("剑修") || input.contains("剑")) styleArg = "sword";
+            else if (input.contains("法修") || input.contains("法")) styleArg = "spell";
+            else if (input.contains("均衡")) styleArg = "balanced";
+            else if (input.contains("手动")) styleArg = "manual";
+            else if (input.contains("智能")) styleArg = "smart";
+            else if (input.contains("切换")) styleArg = "cycle";
+            return decision(
+                    AiLocale.tr(zh, "好，我这就整理并分配我的真元属性点！", "Updating my Zhenyuan build and allocating points!"),
+                    styleArg.isEmpty() ? "xx:zhenyuan:now" : "xx:zhenyuan:" + styleArg,
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("宗门淘书", "宗门换功法", "宗门买功法", "宗门换法术", "宗门宝库换", "藏经阁换", "sect shop", "sect books"))) {
+            return decision(
+                    AiLocale.tr(zh, "我去宗门宝库看看有没有能用贡献换的高阶功法或法术秘籍！", "Checking the Sect Treasury for learnable manuals!"),
+                    "xx:sect_shop",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("去买功法", "买功法", "买法术", "去买法术", "淘功法", "买秘籍", "buy technique", "buy spell"))) {
+            return decision(
+                    AiLocale.tr(zh, "我用自带灵石去附近散修和摊位淘一淘可学的高阶功法或法术书！", "Scanning nearby traders for learnable technique or spell books!"),
+                    "xx:buy_book",
+                    errorSummary);
+        }
+
         // 3. Meditation / Cushion
         if (containsAny(input, List.of(
                 "打坐", "修炼", "入定", "吐纳", "调息", "闭关", "坐蒲团", "去蒲团", "蒲团",

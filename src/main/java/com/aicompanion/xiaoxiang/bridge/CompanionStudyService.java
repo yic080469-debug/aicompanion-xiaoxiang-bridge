@@ -23,6 +23,8 @@ import com.xiaoxiang.cultivation.item.RefiningBlueprintItem;
 import com.xiaoxiang.cultivation.item.RuneInsightItem;
 import com.xiaoxiang.cultivation.item.SpellBookItem;
 import com.xiaoxiang.cultivation.item.TechniqueBookItem;
+import com.xiaoxiang.cultivation.item.equipment.TreasureEquipment;
+import com.xiaoxiang.cultivation.item.weapon.TieredWeapon;
 import com.xiaoxiang.cultivation.util.SectTokenAccessCache;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,10 +44,12 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.DiggerItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.TieredItem;
+import net.minecraft.world.item.Tiers;
 
 /**
  * Lets AI companions genuinely cultivate in Xiaoxiang Cultivation World:
@@ -368,6 +372,8 @@ public final class CompanionStudyService {
     /**
      * Automatically equips the best armor, mainhand weapon (if empty), and compatible
      * Xiaoxiang treasures / accessories / storage bag from the companion's backpack.
+     * Also rescues any plain vanilla tools (axes/pickaxes/shovels/hoes/wood-stone swords)
+     * that were mistakenly placed in Xiaoxiang's 4 Treasure slots back into the backpack.
      */
     public static String autoEquipBestGear(CompanionAgent companion) {
         if (companion == null) {
@@ -375,17 +381,22 @@ public final class CompanionStudyService {
         }
         companion.equipBestArmorFromInventory();
         int cultEquipped = 0;
+        int rescuedTools = 0;
         boolean equippedWeapon = false;
         if (companion instanceof AiPlayerEntity ap) {
             Inventory inv = ap.getInventory();
-            // Fill empty mainhand with best sword/weapon from backpack
+            CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
+            if (data != null) {
+                rescuedTools = rescuePlainToolsFromTreasureSlots(ap, data);
+            }
+            // Fill empty mainhand with best cultivation weapon / sword from backpack
             if (ap.getMainHandItem().isEmpty()) {
                 int bestIdx = -1;
                 int bestScore = 0;
                 for (int i = 0; i < 36; i++) {
                     ItemStack s = inv.getItem(i);
                     if (s.isEmpty()) continue;
-                    int score = s.getItem() instanceof SwordItem ? 100 : (s.getItem() instanceof TieredItem ? 50 : 0);
+                    int score = scoreMainHandWeapon(s);
                     if (score > bestScore) {
                         bestScore = score;
                         bestIdx = i;
@@ -396,42 +407,184 @@ public final class CompanionStudyService {
                     equippedWeapon = true;
                 }
             }
-            CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
             if (data != null) {
-                for (int bag = 0; bag < 36; bag++) {
-                    ItemStack s = inv.getItem(bag);
-                    if (s.isEmpty()) continue;
-                    int targetSlot = findEmptyCultivationSlotFor(data, s);
-                    if (targetSlot >= 0) {
-                        ItemStack one = s.split(1);
-                        if (s.isEmpty()) {
-                            inv.setItem(bag, ItemStack.EMPTY);
-                        }
-                        data.setEquipmentSlot(targetSlot, one);
-                        cultEquipped++;
-                    }
-                }
-                if (cultEquipped > 0) {
+                // Pass 1: Genuine Xiaoxiang treasures, accessories, sect tokens, storage bags (highest tier first)
+                cultEquipped += equipCultivationPass(inv, data, false);
+                // Pass 2: Quality combat swords (iron+ / modded non-wood-stone swords) for remaining empty treasure slots
+                cultEquipped += equipCultivationPass(inv, data, true);
+                if (cultEquipped > 0 || rescuedTools > 0) {
                     SectTokenAccessCache.invalidatePlayer(ap);
                     CapabilityEvents.syncToClient(ap);
                 }
             }
         }
         String name = companion.asEntity().getName().getString();
-        if (cultEquipped > 0 || equippedWeapon) {
-            return "已为「" + name + "」自动换上最优护甲"
-                    + (equippedWeapon ? "、武器" : "")
-                    + (cultEquipped > 0 ? "与 " + cultEquipped + " 件修仙法宝/饰品" : "") + "！";
+        if (cultEquipped > 0 || equippedWeapon || rescuedTools > 0) {
+            StringBuilder sb = new StringBuilder("已为「").append(name).append("」自动整理装备");
+            if (rescuedTools > 0) {
+                sb.append("，将 ").append(rescuedTools).append(" 件普通工具从法宝栏退回背包");
+            }
+            if (equippedWeapon) {
+                sb.append("，装备主手武器");
+            }
+            if (cultEquipped > 0) {
+                sb.append("，穿戴 ").append(cultEquipped).append(" 件法宝/饰品");
+            }
+            return sb.append("！").toString();
         }
-        return "已为「" + name + "」检查并穿戴背包内最优护甲与可用装备。";
+        return "已为「" + name + "」检查并穿戴背包内最优护甲与修仙法宝。";
     }
 
-    private static int findEmptyCultivationSlotFor(CultivationData data, ItemStack stack) {
+    /**
+     * Gentle periodic background equipment hygiene:
+     * - Moves plain vanilla tools (axes/pickaxes/shovels/hoes/wood-stone swords) out of Treasure slots back to bag.
+     * - Auto-equips newly looted genuine TreasureEquipment / AccessoryEquipment / StorageBagItem into empty slots.
+     */
+    public static int autoEquipRealTreasuresFromBag(AiPlayerEntity ap) {
+        if (ap == null || ap.level().isClientSide() || !ap.isAlive()) {
+            return 0;
+        }
+        CultivationData data = CultivationCapability.get((Player) ap).orElse(null);
+        if (data == null || data.isSoulState()) {
+            return 0;
+        }
+        int rescued = rescuePlainToolsFromTreasureSlots(ap, data);
+        int equipped = equipCultivationPass(ap.getInventory(), data, false);
+        if (rescued > 0 || equipped > 0) {
+            SectTokenAccessCache.invalidatePlayer(ap);
+            CapabilityEvents.syncToClient(ap);
+        }
+        return equipped;
+    }
+
+    public static boolean isGenuineTreasure(ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && (stack.getItem() instanceof TreasureEquipment || stack.getItem() instanceof TieredWeapon);
+    }
+
+    private static boolean isQualityCombatSword(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !(stack.getItem() instanceof SwordItem sword)) {
+            return false;
+        }
+        if (sword.getTier() == Tiers.WOOD || sword.getTier() == Tiers.STONE) {
+            return false;
+        }
+        return TreasureItemPredicate.isTreasure(stack);
+    }
+
+    private static boolean isPlainToolInTreasureSlot(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || isGenuineTreasure(stack)) {
+            return false;
+        }
+        Item item = stack.getItem();
+        if (item instanceof DiggerItem) {
+            return true;
+        }
+        if (item instanceof SwordItem sword) {
+            return sword.getTier() == Tiers.WOOD || sword.getTier() == Tiers.STONE;
+        }
+        return false;
+    }
+
+    private static int scoreMainHandWeapon(ItemStack stack) {
+        Item item = stack.getItem();
+        if (item instanceof TieredWeapon tw) {
+            return 300 + tw.tier().ordinal() * 25 + (tw.isSwordWeapon() ? 15 : 0);
+        }
+        if (item instanceof TreasureEquipment te) {
+            return 220 + te.equipmentTier().ordinal() * 20;
+        }
+        if (item instanceof SwordItem sword) {
+            if (sword.getTier() == Tiers.WOOD) return 80;
+            if (sword.getTier() == Tiers.STONE) return 95;
+            return 130;
+        }
+        if (item instanceof TieredItem) {
+            return 45;
+        }
+        return 0;
+    }
+
+    private static int rescuePlainToolsFromTreasureSlots(AiPlayerEntity ap, CultivationData data) {
+        Inventory inv = ap.getInventory();
+        int rescued = 0;
+        for (int i = 0; i < 4; i++) {
+            ItemStack cur = data.getEquipmentSlot(i);
+            if (!isPlainToolInTreasureSlot(cur)) {
+                continue;
+            }
+            if (inv.getFreeSlot() < 0) {
+                continue;
+            }
+            ItemStack moving = cur.copy();
+            if (inv.add(moving)) {
+                data.setEquipmentSlot(i, ItemStack.EMPTY);
+                rescued++;
+            }
+        }
+        return rescued;
+    }
+
+    private static int equipCultivationPass(Inventory inv, CultivationData data, boolean qualitySwordsOnly) {
+        int equipped = 0;
+        // Pick best matching item from backpack repeatedly until no empty target slot matches
+        for (int guard = 0; guard < 14; guard++) {
+            int bestBagSlot = -1;
+            int bestTargetSlot = -1;
+            int bestPriority = Integer.MIN_VALUE;
+            for (int bag = 0; bag < 36; bag++) {
+                ItemStack s = inv.getItem(bag);
+                if (s.isEmpty()) {
+                    continue;
+                }
+                int targetSlot = findEmptyCultivationSlotFor(data, s, qualitySwordsOnly);
+                if (targetSlot < 0) {
+                    continue;
+                }
+                int prio = scoreCultivationItem(s);
+                if (prio > bestPriority) {
+                    bestPriority = prio;
+                    bestBagSlot = bag;
+                    bestTargetSlot = targetSlot;
+                }
+            }
+            if (bestBagSlot < 0 || bestTargetSlot < 0) {
+                break;
+            }
+            ItemStack bagStack = inv.getItem(bestBagSlot);
+            ItemStack one = bagStack.split(1);
+            if (bagStack.isEmpty()) {
+                inv.setItem(bestBagSlot, ItemStack.EMPTY);
+            }
+            data.setEquipmentSlot(bestTargetSlot, one);
+            equipped++;
+        }
+        return equipped;
+    }
+
+    private static int scoreCultivationItem(ItemStack stack) {
+        Item item = stack.getItem();
+        if (item instanceof TieredWeapon tw) {
+            return 300 + tw.tier().ordinal() * 30;
+        }
+        if (item instanceof TreasureEquipment te) {
+            return 250 + te.equipmentTier().ordinal() * 30;
+        }
+        if (TreasureItemPredicate.isAccessory(stack)) {
+            return 200;
+        }
         if (TreasureItemPredicate.isStorageBag(stack)) {
+            return 220;
+        }
+        return 100;
+    }
+
+    private static int findEmptyCultivationSlotFor(CultivationData data, ItemStack stack, boolean qualitySwordsOnly) {
+        if (!qualitySwordsOnly && TreasureItemPredicate.isStorageBag(stack)) {
             int s = CultivationData.STORAGE_BAG_SLOT;
             return data.isEquipmentSlotUnlocked(s) && !HongmengPurpleQi.locked(data, s) && data.getEquipmentSlot(s).isEmpty() ? s : -1;
         }
-        if (TreasureItemPredicate.isAccessory(stack)) {
+        if (!qualitySwordsOnly && TreasureItemPredicate.isAccessory(stack)) {
             for (int i = 4; i < 12; i++) {
                 if (data.isEquipmentSlotUnlocked(i) && !HongmengPurpleQi.locked(data, i)
                         && data.getEquipmentSlot(i).isEmpty()
@@ -441,7 +594,8 @@ public final class CompanionStudyService {
             }
             return -1;
         }
-        if (TreasureItemPredicate.isTreasure(stack)) {
+        boolean allowedTreasure = qualitySwordsOnly ? isQualityCombatSword(stack) : isGenuineTreasure(stack);
+        if (allowedTreasure && TreasureItemPredicate.isTreasure(stack)) {
             for (int i = 0; i < 4; i++) {
                 if (data.isEquipmentSlotUnlocked(i) && !HongmengPurpleQi.locked(data, i)
                         && data.getEquipmentSlot(i).isEmpty()

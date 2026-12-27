@@ -41,16 +41,18 @@ public final class CompanionRosterStore {
         public boolean sleeping = false;
         public String identitySlotId = "";
         public boolean apiDisabled = false;
+        public String zhenyuanStyle = "";
+        public boolean autoSediment = false;
 
         public SlotOverride() {
         }
 
         public SlotOverride(String customName, String personaId) {
-            this(customName, personaId, "", false, "", false);
+            this(customName, personaId, "", false, "", false, "", false);
         }
 
         public SlotOverride(String customName, String personaId, String combatStance) {
-            this(customName, personaId, combatStance, false, "", false);
+            this(customName, personaId, combatStance, false, "", false, "", false);
         }
 
         public SlotOverride(
@@ -59,7 +61,7 @@ public final class CompanionRosterStore {
                 String combatStance,
                 boolean sleeping,
                 String identitySlotId) {
-            this(customName, personaId, combatStance, sleeping, identitySlotId, false);
+            this(customName, personaId, combatStance, sleeping, identitySlotId, false, "", false);
         }
 
         public SlotOverride(
@@ -69,12 +71,26 @@ public final class CompanionRosterStore {
                 boolean sleeping,
                 String identitySlotId,
                 boolean apiDisabled) {
+            this(customName, personaId, combatStance, sleeping, identitySlotId, apiDisabled, "", false);
+        }
+
+        public SlotOverride(
+                String customName,
+                String personaId,
+                String combatStance,
+                boolean sleeping,
+                String identitySlotId,
+                boolean apiDisabled,
+                String zhenyuanStyle,
+                boolean autoSediment) {
             this.customName = cleanName(customName);
             this.personaId = cleanPersona(personaId);
             this.combatStance = cleanStance(combatStance);
             this.sleeping = sleeping;
             this.identitySlotId = cleanSlotId(identitySlotId);
             this.apiDisabled = apiDisabled;
+            this.zhenyuanStyle = cleanZhenyuanStyle(zhenyuanStyle);
+            this.autoSediment = autoSediment;
         }
 
         public boolean isEmpty() {
@@ -83,7 +99,9 @@ public final class CompanionRosterStore {
                     && (combatStance == null || combatStance.isEmpty())
                     && !sleeping
                     && (identitySlotId == null || identitySlotId.isEmpty())
-                    && !apiDisabled;
+                    && !apiDisabled
+                    && (zhenyuanStyle == null || zhenyuanStyle.isEmpty())
+                    && !autoSediment;
         }
     }
 
@@ -128,7 +146,9 @@ public final class CompanionRosterStore {
                             e.getValue().combatStance,
                             e.getValue().sleeping,
                             e.getValue().identitySlotId,
-                            e.getValue().apiDisabled));
+                            e.getValue().apiDisabled,
+                            e.getValue().zhenyuanStyle,
+                            e.getValue().autoSediment));
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -173,7 +193,9 @@ public final class CompanionRosterStore {
                 existing != null ? existing.combatStance : "",
                 sleeping,
                 existing != null ? existing.identitySlotId : "",
-                existing != null && existing.apiDisabled);
+                existing != null && existing.apiDisabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                existing != null && existing.autoSediment);
         if (next.isEmpty()) {
             OVERRIDES.remove("api-1");
         } else {
@@ -202,7 +224,71 @@ public final class CompanionRosterStore {
                 existing != null ? existing.combatStance : "",
                 existing != null && existing.sleeping,
                 existing != null ? existing.identitySlotId : "",
-                disabled);
+                disabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                existing != null && existing.autoSediment);
+        if (next.isEmpty()) {
+            OVERRIDES.remove(key);
+        } else {
+            OVERRIDES.put(key, next);
+        }
+        save();
+    }
+
+    public static String getZhenyuanStyle(String slotId) {
+        if (slotId == null || slotId.isBlank()) {
+            return "";
+        }
+        SlotOverride ov = OVERRIDES.get(slotId.strip());
+        return ov == null || ov.zhenyuanStyle == null ? "" : ov.zhenyuanStyle;
+    }
+
+    public static synchronized void setZhenyuanStyle(String slotId, String styleId) {
+        if (slotId == null || slotId.isBlank()) {
+            return;
+        }
+        String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        SlotOverride next = new SlotOverride(
+                existing != null ? existing.customName : "",
+                existing != null ? existing.personaId : "",
+                existing != null ? existing.combatStance : "",
+                existing != null && existing.sleeping,
+                existing != null ? existing.identitySlotId : "",
+                existing != null && existing.apiDisabled,
+                styleId,
+                existing != null && existing.autoSediment);
+        if (next.isEmpty()) {
+            OVERRIDES.remove(key);
+        } else {
+            OVERRIDES.put(key, next);
+        }
+        save();
+    }
+
+    public static boolean isAutoSediment(String slotId) {
+        if (slotId == null || slotId.isBlank()) {
+            return false;
+        }
+        SlotOverride ov = OVERRIDES.get(slotId.strip());
+        return ov != null && ov.autoSediment;
+    }
+
+    public static synchronized void setAutoSediment(String slotId, boolean enabled) {
+        if (slotId == null || slotId.isBlank()) {
+            return;
+        }
+        String key = slotId.strip();
+        SlotOverride existing = OVERRIDES.get(key);
+        SlotOverride next = new SlotOverride(
+                existing != null ? existing.customName : "",
+                existing != null ? existing.personaId : "",
+                existing != null ? existing.combatStance : "",
+                existing != null && existing.sleeping,
+                existing != null ? existing.identitySlotId : "",
+                existing != null && existing.apiDisabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                enabled);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -279,7 +365,9 @@ public final class CompanionRosterStore {
                 stanceId,
                 existing != null && existing.sleeping,
                 existing != null ? existing.identitySlotId : "",
-                existing != null && existing.apiDisabled);
+                existing != null && existing.apiDisabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                existing != null && existing.autoSediment);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -300,7 +388,9 @@ public final class CompanionRosterStore {
                 existing != null ? existing.combatStance : "",
                 existing != null && existing.sleeping,
                 existing != null ? existing.identitySlotId : "",
-                existing != null && existing.apiDisabled);
+                existing != null && existing.apiDisabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                existing != null && existing.autoSediment);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -328,7 +418,9 @@ public final class CompanionRosterStore {
                 existing != null ? existing.combatStance : "",
                 existing != null && existing.sleeping,
                 cleanedIdentity,
-                apiDisabled);
+                apiDisabled,
+                existing != null ? existing.zhenyuanStyle : "",
+                existing != null && existing.autoSediment);
         if (next.isEmpty()) {
             OVERRIDES.remove(key);
         } else {
@@ -370,7 +462,9 @@ public final class CompanionRosterStore {
                 ov != null ? ov.combatStance : "",
                 sleeping,
                 boundIdentity,
-                ov != null && ov.apiDisabled);
+                ov != null && ov.apiDisabled,
+                ov != null ? ov.zhenyuanStyle : "",
+                ov != null && ov.autoSediment);
         OVERRIDES.put(dst, promoted);
         save();
     }
@@ -405,5 +499,14 @@ public final class CompanionRosterStore {
         }
         String s = raw.replace('\r', ' ').replace('\n', ' ').strip();
         return s.length() > 64 ? s.substring(0, 64) : s;
+    }
+
+    private static String cleanZhenyuanStyle(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String s = raw.strip().toUpperCase(java.util.Locale.ROOT);
+        return ("SMART".equals(s) || "BALANCED".equals(s) || "TANK".equals(s)
+                || "SWORD".equals(s) || "SPELL".equals(s) || "MANUAL".equals(s)) ? s : "";
     }
 }

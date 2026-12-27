@@ -165,6 +165,10 @@ public final class XiaoxiangActionHandler {
             case "sword", "natalsword" -> XiaoxiangFlightAndSwordService.handleNatalSword(companion, arg, level, owner, finish);
             case "hunt" -> handleHunt(companion, arg, owner, finish);
             case "stance" -> handleStance(companion, arg, owner, finish);
+            case "zhenyuan", "stats", "build" -> handleZhenyuan(companion, arg, owner, finish);
+            case "sediment", "sedimentation" -> handleSediment(companion, arg, owner, finish);
+            case "sect_shop", "sectshop", "sect_book", "sectbook" -> handleSectShop(companion, level, owner, finish);
+            case "buy_book", "buybook" -> handleBuyBook(companion, level, owner, finish);
             case "craft" -> {
                 if (!XiaoxiangSmartCraftService.trySmartCraft(companion, level, owner, arg, 1, false, finish)) {
                     say(companion, AiLocale.tr(companion.prefersChinese(), "配方表里没找到「" + arg + "」的合成配方～", "No crafting recipe found for " + arg), 140);
@@ -451,6 +455,7 @@ public final class XiaoxiangActionHandler {
                     notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                             .withStyle(ChatFormatting.GOLD));
                 }
+                XiaoxiangZhenyuanService.autoAllocateZhenyuan(aiPlayer, notifyOwner, false);
             } else if (failuresNow > st.failuresBeforeBreakthrough) {
                 double nextChance = BreakthroughChance.displayTotal(data);
                 String pillHint = recommendedBreakthroughPillName(data);
@@ -600,6 +605,7 @@ public final class XiaoxiangActionHandler {
                 notifyOwner.sendSystemMessage(Component.literal("[AI修仙] 「" + aiPlayer.getName().getString() + "」" + msg)
                         .withStyle(ChatFormatting.GOLD));
             }
+            XiaoxiangZhenyuanService.autoAllocateZhenyuan(aiPlayer, notifyOwner, false);
         } else {
             String blocker = describeBreakthroughBlocker(aiPlayer, data);
             String msg = !blocker.isEmpty()
@@ -1386,6 +1392,121 @@ public final class XiaoxiangActionHandler {
         finish.run();
     }
 
+    private static void handleZhenyuan(
+            CompanionAgent companion, String arg, ServerPlayer owner, Runnable finish) {
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        String slotKey = XiaoxiangZhenyuanService.resolveSlotKey(companion);
+        String clean = arg == null ? "" : arg.strip();
+        String msg;
+        if (clean.isEmpty() || "now".equalsIgnoreCase(clean) || "alloc".equalsIgnoreCase(clean)) {
+            msg = companion instanceof AiPlayerEntity ap
+                    ? XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, notifyOwner, true)
+                    : "离线灵侍形态无真元属性。";
+        } else {
+            XiaoxiangZhenyuanService.BuildStyle next = "cycle".equalsIgnoreCase(clean)
+                    ? XiaoxiangZhenyuanService.cycleStyleForSlot(slotKey)
+                    : XiaoxiangZhenyuanService.setStyleForSlot(slotKey, XiaoxiangZhenyuanService.BuildStyle.parse(clean));
+            String extra = "";
+            if (companion instanceof AiPlayerEntity ap && next != XiaoxiangZhenyuanService.BuildStyle.MANUAL) {
+                String alloc = XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, notifyOwner, false);
+                if (!alloc.isBlank()) {
+                    extra = "；" + alloc;
+                }
+            }
+            msg = "真元加点流派已切换为「" + next.labelZh() + "」" + extra;
+        }
+        if (!msg.isBlank()) {
+            say(companion, msg, 150);
+            if (notifyOwner != null) {
+                notifyOwner.sendSystemMessage(Component.literal(
+                        "[AI真元] 「" + companion.asEntity().getName().getString() + "」" + msg)
+                        .withStyle(ChatFormatting.GOLD));
+            }
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    private static void handleSediment(
+            CompanionAgent companion, String arg, ServerPlayer owner, Runnable finish) {
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        if (!(companion instanceof AiPlayerEntity ap)) {
+            say(companion, "离线灵侍形态无法沉淀真元。", 120);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        String slotKey = XiaoxiangZhenyuanService.resolveSlotKey(ap);
+        String clean = arg == null ? "" : arg.strip().toLowerCase(Locale.ROOT);
+        String msg;
+        if ("on".equals(clean) || "enable".equals(clean) || "开启".equals(clean)) {
+            if (!XiaoxiangZhenyuanService.isAutoSedimentForSlot(slotKey)) {
+                XiaoxiangZhenyuanService.toggleAutoSedimentForSlot(ap, slotKey);
+            }
+            String alloc = XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, notifyOwner, false);
+            msg = "已开启自动境界沉淀（突破前会自动将溢出修为沉淀为真元并加点）" + (alloc.isBlank() ? "！" : "；" + alloc);
+        } else if ("off".equals(clean) || "disable".equals(clean) || "关闭".equals(clean)) {
+            if (XiaoxiangZhenyuanService.isAutoSedimentForSlot(slotKey)) {
+                XiaoxiangZhenyuanService.toggleAutoSedimentForSlot(ap, slotKey);
+            }
+            msg = "已关闭自动境界沉淀（修为满后将直接自动突破）。";
+        } else if ("toggle".equals(clean)) {
+            boolean nowOn = XiaoxiangZhenyuanService.toggleAutoSedimentForSlot(ap, slotKey);
+            String alloc = nowOn ? XiaoxiangZhenyuanService.autoAllocateZhenyuan(ap, notifyOwner, false) : "";
+            msg = nowOn
+                    ? "已开启自动境界沉淀" + (alloc.isBlank() ? "！" : "；" + alloc)
+                    : "已关闭自动境界沉淀。";
+        } else {
+            msg = XiaoxiangZhenyuanService.sedimentAndAllocateNow(ap, notifyOwner);
+        }
+        say(companion, msg, 150);
+        if (notifyOwner != null) {
+            notifyOwner.sendSystemMessage(Component.literal(
+                    "[AI沉淀] 「" + ap.getName().getString() + "」" + msg)
+                    .withStyle(ChatFormatting.AQUA));
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    private static void handleSectShop(
+            CompanionAgent companion, ServerLevel level, ServerPlayer owner, Runnable finish) {
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        if (!(companion instanceof AiPlayerEntity ap)) {
+            say(companion, "离线灵侍形态无法在宗门宝库兑换秘籍。", 120);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        String msg = XiaoxiangGrowthService.tryExchangeSectBooks(ap, level, notifyOwner, true);
+        if (!msg.isBlank()) {
+            say(companion, msg, 160);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    private static void handleBuyBook(
+            CompanionAgent companion, ServerLevel level, ServerPlayer owner, Runnable finish) {
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        if (!(companion instanceof AiPlayerEntity ap)) {
+            say(companion, "离线灵侍形态无法向修士购买秘籍。", 120);
+            companion.setTaskStatusText("");
+            finish.run();
+            return;
+        }
+        String msg = XiaoxiangGrowthService.tryAutoBuyNearbyBooks(ap, level, notifyOwner, true);
+        if (!msg.isBlank()) {
+            say(companion, msg, 160);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -2092,6 +2213,9 @@ public final class XiaoxiangActionHandler {
         if (aiPlayer == null || data == null || level == null || !aiPlayer.isAlive()
                 || !data.canBreakthrough() || data.isInTribulation()
                 || BreakthroughAnimationHandler.pending(data) || data.isSoulState()) {
+            return false;
+        }
+        if (XiaoxiangZhenyuanService.shouldDeferAutoBreakthroughForSediment(aiPlayer, data)) {
             return false;
         }
         int nowTick = level.getServer().getTickCount();
