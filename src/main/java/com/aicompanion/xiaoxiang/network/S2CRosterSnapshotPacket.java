@@ -12,6 +12,8 @@ public record S2CRosterSnapshotPacket(
         boolean hasPrimaryApi,
         String primaryModelSummary,
         String feedbackMessage,
+        boolean squadAutoDispatch,
+        String squadLeaderSlotId,
         List<RosterEntry> entries) {
 
     public record RosterEntry(
@@ -193,6 +195,8 @@ public record S2CRosterSnapshotPacket(
         buf.writeBoolean(pkt.hasPrimaryApi);
         buf.writeUtf(safe(pkt.primaryModelSummary), 160);
         buf.writeUtf(safe(pkt.feedbackMessage), 256);
+        buf.writeBoolean(pkt.squadAutoDispatch);
+        buf.writeUtf(safe(pkt.squadLeaderSlotId), 64);
         int count = Math.min(24, pkt.entries == null ? 0 : pkt.entries.size());
         buf.writeVarInt(count);
         for (int i = 0; i < count; i++) {
@@ -208,6 +212,8 @@ public record S2CRosterSnapshotPacket(
         boolean hasPrimaryApi = buf.readBoolean();
         String primaryModelSummary = buf.readUtf(160);
         String feedbackMessage = buf.readUtf(256);
+        boolean squadAutoDispatch = buf.readBoolean();
+        String squadLeaderSlotId = buf.readUtf(64);
         int count = Math.min(24, Math.max(0, buf.readVarInt()));
         List<RosterEntry> entries = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
@@ -221,6 +227,8 @@ public record S2CRosterSnapshotPacket(
                 hasPrimaryApi,
                 primaryModelSummary,
                 feedbackMessage,
+                squadAutoDispatch,
+                squadLeaderSlotId,
                 entries);
     }
 

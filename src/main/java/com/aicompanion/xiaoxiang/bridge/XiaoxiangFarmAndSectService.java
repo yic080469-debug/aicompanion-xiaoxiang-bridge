@@ -310,7 +310,7 @@ public final class XiaoxiangFarmAndSectService {
         return plantMode && state.isAir() && isFarmableSoil(level.getBlockState(pos.below()));
     }
 
-    private static BlockPos findNextMatureCrop(ServerLevel level, BlockPos origin, String filter) {
+    static BlockPos findNextMatureCrop(ServerLevel level, BlockPos origin, String filter) {
         BlockPos bestSpirit = null;
         double bestSpiritDist = Double.MAX_VALUE;
         BlockPos bestOther = null;

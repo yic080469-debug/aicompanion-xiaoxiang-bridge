@@ -17,6 +17,7 @@ import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangActionHandler;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangCombatTactics;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangGrowthService;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangSquadService;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangZhenyuanService;
 import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.network.C2SRosterActionPacket;
@@ -85,6 +86,7 @@ public final class CompanionRosterService {
             case UPDATE_COMPANION -> handleUpdateCompanion(player, pkt);
             case TOGGLE_ENABLED -> handleToggleEnabled(player, pkt.slotId());
             case TOGGLE_API -> handleToggleApi(player, pkt.slotId());
+            case TOGGLE_SQUAD_AUTO -> handleToggleSquadAuto(player);
             case REMOVE_COMPANION -> handleRemoveCompanion(player, pkt.slotId());
             case QUICK_ORDER -> handleQuickOrder(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
             case TOGGLE_TECHNIQUE -> handleToggleTechnique(player, pkt.slotId(), pkt.targetEntityId(), pkt.orderCode());
@@ -235,6 +237,7 @@ public final class CompanionRosterService {
             CultivationCompanionGuards.recallSingleCompanion(player, specific, 0);
         }
         String target = raw.startsWith("xx:") ? raw : "xx:" + raw;
+        XiaoxiangSquadService.markPlayerOrder(specific);
         specific.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, target));
         AiCompanionMod.manager().syncStatus(player);
         String name = specific.asEntity().getName().getString();
@@ -563,6 +566,16 @@ public final class CompanionRosterService {
         sendRosterSnapshot(player, false, msg);
     }
 
+    private static void handleToggleSquadAuto(ServerPlayer player) {
+        boolean next = XiaoxiangSquadService.toggleAutoDispatch();
+        String msg = next
+                ? "已开启队长空闲自动排班（API 队长会自动帮发呆的纯本地队员安排打坐/收灵草/宗门任务/护卫）！"
+                : "已关闭队长空闲自动排班（仅在你吩咐时由队长代为调度队员）。";
+        player.sendSystemMessage(Component.literal("[小队指挥] " + msg)
+                .withStyle(next ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+        sendRosterSnapshot(player, false, msg);
+    }
+
     private static void handleRemoveCompanion(ServerPlayer player, String slotId) {
         if (!AiCompanionMod.manager().canEditConfig(player)) {
             sendRosterSnapshot(player, false, "权限不足：仅房主或管理员可移除伙伴。");
@@ -707,6 +720,7 @@ public final class CompanionRosterService {
         }
 
         for (CompanionAgent c : targets) {
+            XiaoxiangSquadService.markPlayerOrder(c);
             c.assign(cmd);
         }
         AiCompanionMod.manager().syncStatus(player);
@@ -801,6 +815,9 @@ public final class CompanionRosterService {
             }
         }
 
+        String squadLeaderSlotId = XiaoxiangSquadService.resolveActiveLeaderSlotId(server, player.getUUID());
+        boolean squadAutoDispatch = XiaoxiangSquadService.isAutoDispatchEnabled();
+
         return new S2CRosterSnapshotPacket(
                 openScreen,
                 openCultivationDirectly,
@@ -809,6 +826,8 @@ public final class CompanionRosterService {
                 hasPrimaryApi,
                 primaryModelSummary,
                 safe(feedback),
+                squadAutoDispatch,
+                squadLeaderSlotId,
                 entries);
     }
 

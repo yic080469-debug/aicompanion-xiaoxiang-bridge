@@ -22,6 +22,7 @@ public record C2SRosterActionPacket(
         UPDATE_COMPANION,
         TOGGLE_ENABLED,
         TOGGLE_API,
+        TOGGLE_SQUAD_AUTO,
         REMOVE_COMPANION,
         QUICK_ORDER,
         TOGGLE_TECHNIQUE,
@@ -80,6 +81,10 @@ public record C2SRosterActionPacket(
 
     public static C2SRosterActionPacket toggleApi(String slotId) {
         return new C2SRosterActionPacket(Action.TOGGLE_API, safe(slotId), -1, "", "", "", true, "", "", "", "");
+    }
+
+    public static C2SRosterActionPacket toggleSquadAuto() {
+        return new C2SRosterActionPacket(Action.TOGGLE_SQUAD_AUTO, "", -1, "", "", "", true, "", "", "", "");
     }
 
     public static C2SRosterActionPacket removeCompanion(String slotId) {

@@ -169,6 +169,8 @@ public final class XiaoxiangActionHandler {
             case "sediment", "sedimentation" -> handleSediment(companion, arg, owner, finish);
             case "sect_shop", "sectshop", "sect_book", "sectbook" -> handleSectShop(companion, level, owner, finish);
             case "buy_book", "buybook" -> handleBuyBook(companion, level, owner, finish);
+            case "squad", "team" -> XiaoxiangSquadService.executeSquadCommand(companion, verb, arg, level, owner, finish);
+            case "squad_auto" -> handleSquadAuto(companion, arg, owner, finish);
             case "craft" -> {
                 if (!XiaoxiangSmartCraftService.trySmartCraft(companion, level, owner, arg, 1, false, finish)) {
                     say(companion, AiLocale.tr(companion.prefersChinese(), "配方表里没找到「" + arg + "」的合成配方～", "No crafting recipe found for " + arg), 140);
@@ -1502,6 +1504,32 @@ public final class XiaoxiangActionHandler {
         String msg = XiaoxiangGrowthService.tryAutoBuyNearbyBooks(ap, level, notifyOwner, true);
         if (!msg.isBlank()) {
             say(companion, msg, 160);
+        }
+        companion.setTaskStatusText("");
+        finish.run();
+    }
+
+    private static void handleSquadAuto(
+            CompanionAgent companion, String arg, ServerPlayer owner, Runnable finish) {
+        String clean = arg == null ? "" : arg.strip().toLowerCase(Locale.ROOT);
+        boolean next;
+        if ("on".equals(clean) || "enable".equals(clean) || "开".equals(clean)) {
+            XiaoxiangSquadService.setAutoDispatchEnabled(true);
+            next = true;
+        } else if ("off".equals(clean) || "disable".equals(clean) || "关".equals(clean)) {
+            XiaoxiangSquadService.setAutoDispatchEnabled(false);
+            next = false;
+        } else {
+            next = XiaoxiangSquadService.toggleAutoDispatch();
+        }
+        String msg = next
+                ? "已开启队长空闲自动排班（我会留意发呆的纯本地队友，帮她安排打坐/收灵草/宗门任务/护卫）！"
+                : "已关闭队长空闲自动排班（仅在你明确吩咐时我才代为调度队友）。";
+        say(companion, msg, 150);
+        ServerPlayer notifyOwner = owner != null ? owner
+                : (companion instanceof AiPlayerEntity ap ? resolveHumanOwner(ap) : null);
+        if (notifyOwner != null) {
+            notifyOwner.sendSystemMessage(Component.literal("[小队指挥] " + msg).withStyle(ChatFormatting.AQUA));
         }
         companion.setTaskStatusText("");
         finish.run();

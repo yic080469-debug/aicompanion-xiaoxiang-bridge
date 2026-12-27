@@ -27,6 +27,7 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
  */
 public final class CompanionRosterStore {
     public static final String LOCAL_BYPASS_MODEL_MARKER = "__xx_local_bypass__";
+    private static final String SQUAD_META_KEY = "__squad__";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type MAP_TYPE = new TypeToken<Map<String, SlotOverride>>() {}.getType();
 
@@ -43,6 +44,8 @@ public final class CompanionRosterStore {
         public boolean apiDisabled = false;
         public String zhenyuanStyle = "";
         public boolean autoSediment = false;
+        public String squadLeaderSlotId = "";
+        public Boolean squadAutoDispatch = null;
 
         public SlotOverride() {
         }
@@ -101,7 +104,9 @@ public final class CompanionRosterStore {
                     && (identitySlotId == null || identitySlotId.isEmpty())
                     && !apiDisabled
                     && (zhenyuanStyle == null || zhenyuanStyle.isEmpty())
-                    && !autoSediment;
+                    && !autoSediment
+                    && (squadLeaderSlotId == null || squadLeaderSlotId.isEmpty())
+                    && squadAutoDispatch == null;
         }
     }
 
@@ -140,7 +145,7 @@ public final class CompanionRosterStore {
                     if (e.getKey() == null || e.getKey().isBlank() || e.getValue() == null) {
                         continue;
                     }
-                    OVERRIDES.put(e.getKey().strip(), new SlotOverride(
+                    SlotOverride loaded = new SlotOverride(
                             e.getValue().customName,
                             e.getValue().personaId,
                             e.getValue().combatStance,
@@ -148,7 +153,10 @@ public final class CompanionRosterStore {
                             e.getValue().identitySlotId,
                             e.getValue().apiDisabled,
                             e.getValue().zhenyuanStyle,
-                            e.getValue().autoSediment));
+                            e.getValue().autoSediment);
+                    loaded.squadLeaderSlotId = cleanSlotId(e.getValue().squadLeaderSlotId);
+                    loaded.squadAutoDispatch = e.getValue().squadAutoDispatch;
+                    OVERRIDES.put(e.getKey().strip(), loaded);
                 }
             }
         } catch (IOException | RuntimeException ex) {
@@ -308,12 +316,47 @@ public final class CompanionRosterStore {
         return slotId;
     }
 
+    public static boolean isSquadAutoDispatch() {
+        SlotOverride meta = OVERRIDES.get(SQUAD_META_KEY);
+        return meta == null || meta.squadAutoDispatch == null || meta.squadAutoDispatch;
+    }
+
+    public static synchronized void setSquadAutoDispatch(boolean enabled) {
+        SlotOverride existing = OVERRIDES.get(SQUAD_META_KEY);
+        SlotOverride meta = new SlotOverride();
+        meta.squadLeaderSlotId = existing != null ? cleanSlotId(existing.squadLeaderSlotId) : "";
+        meta.squadAutoDispatch = enabled;
+        OVERRIDES.put(SQUAD_META_KEY, meta);
+        save();
+    }
+
+    public static String getPinnedSquadLeaderSlot() {
+        SlotOverride meta = OVERRIDES.get(SQUAD_META_KEY);
+        return meta == null || meta.squadLeaderSlotId == null ? "" : meta.squadLeaderSlotId;
+    }
+
+    public static synchronized void setPinnedSquadLeaderSlot(String slotId) {
+        SlotOverride existing = OVERRIDES.get(SQUAD_META_KEY);
+        SlotOverride meta = new SlotOverride();
+        meta.squadLeaderSlotId = cleanSlotId(slotId);
+        meta.squadAutoDispatch = existing != null ? existing.squadAutoDispatch : null;
+        if (meta.isEmpty()) {
+            OVERRIDES.remove(SQUAD_META_KEY);
+        } else {
+            OVERRIDES.put(SQUAD_META_KEY, meta);
+        }
+        save();
+    }
+
     public static boolean isIdentitySlotInUse(String candidateIdentityId) {
         if (candidateIdentityId == null || candidateIdentityId.isBlank()) {
             return false;
         }
         String target = candidateIdentityId.strip();
         for (Map.Entry<String, SlotOverride> e : OVERRIDES.entrySet()) {
+            if (SQUAD_META_KEY.equals(e.getKey())) {
+                continue;
+            }
             SlotOverride ov = e.getValue();
             String bound = (ov != null && ov.identitySlotId != null && !ov.identitySlotId.isBlank())
                     ? ov.identitySlotId

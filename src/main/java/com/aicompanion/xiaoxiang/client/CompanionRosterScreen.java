@@ -152,13 +152,13 @@ public final class CompanionRosterScreen extends Screen {
 
         Button addBtn = addRowButton(
                 Component.literal("+ 新增伙伴").withStyle(canAdd ? ChatFormatting.GREEN : ChatFormatting.GRAY),
-                toolbarY, 0, 4,
+                toolbarY, 0, 5,
                 b -> openAddForm());
         addBtn.active = canAdd;
 
         addRowButton(
                 Component.literal("全体到我身边").withStyle(ChatFormatting.AQUA),
-                toolbarY, 1, 4,
+                toolbarY, 1, 5,
                 b -> {
                     this.localFeedback = "正在复活/召唤并传送全部启用伙伴到你身边…";
                     XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.teleportToMe("", -1));
@@ -166,12 +166,24 @@ public final class CompanionRosterScreen extends Screen {
 
         addRowButton(
                 Component.literal("全员护卫"),
-                toolbarY, 2, 4,
+                toolbarY, 2, 5,
                 b -> XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.quickOrder("", -1, "DEFEND")));
+
+        boolean squadAuto = this.snapshot == null || this.snapshot.squadAutoDispatch();
+        Component autoLabel = squadAuto
+                ? Component.literal("自动排班:开").withStyle(ChatFormatting.GREEN)
+                : Component.literal("自动排班:关").withStyle(ChatFormatting.GRAY);
+        addRowButton(
+                autoLabel,
+                toolbarY, 3, 5,
+                b -> {
+                    this.localFeedback = squadAuto ? "正在关闭队长空闲自动排班…" : "正在开启队长空闲自动排班…";
+                    XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.toggleSquadAuto());
+                });
 
         addRowButton(
                 Component.literal("刷新列表"),
-                toolbarY, 3, 4,
+                toolbarY, 4, 5,
                 b -> {
                     this.localFeedback = "正在刷新伙伴状态…";
                     XiaoxiangNetwork.sendToServer(C2SRosterActionPacket.requestRoster());
@@ -916,7 +928,7 @@ public final class CompanionRosterScreen extends Screen {
         graphics.fill(this.left, bannerY, this.right, bannerY + 13, 0xAA162030);
         String msg = !this.localFeedback.isBlank()
                 ? this.localFeedback
-                : "提示：点「API:开/关」可单独开关每位伙伴的大模型 API（关闭即零请求纯本地修仙）；点「休眠」可随时收纳任意伙伴。";
+                : "提示：只给 1 位开「API:开」即成 ★队长 统筹全队，其余关 API 纯本地执行；点「自动排班」可开关空闲自动派活。";
         int msgColor = this.localFeedback.contains("不足") || this.localFeedback.contains("无法") || this.localFeedback.contains("未")
                 ? 0xFFCC66
                 : (!this.localFeedback.isBlank() ? 0x66FFAA : 0xB0C4DE);
@@ -974,7 +986,16 @@ public final class CompanionRosterScreen extends Screen {
             tx += this.font.width(statusText) + 6;
 
             graphics.drawString(this.font, e.displayName(), tx, y + 5, 0xFFFFFF);
-            tx += this.font.width(e.displayName()) + 6;
+            tx += this.font.width(e.displayName()) + 4;
+
+            String leaderSlot = this.snapshot.squadLeaderSlotId();
+            if (leaderSlot != null && !leaderSlot.isBlank() && leaderSlot.equals(e.slotId())) {
+                String badge = "★队长";
+                graphics.drawString(this.font, badge, tx, y + 5, 0xFFD966);
+                tx += this.font.width(badge) + 5;
+            } else {
+                tx += 2;
+            }
 
             String mainTech = e.equippedTechniques().isEmpty() ? "无功法" : splitPart(e.equippedTechniques().get(0), 1);
             String stateTag = e.inTribulation()

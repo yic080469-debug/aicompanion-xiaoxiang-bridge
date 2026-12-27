@@ -26,6 +26,13 @@ public final class XiaoxiangPromptGuide {
             - "xx:inspect"：向队友汇报双方修仙境界、灵气与附近修仙设施。
             - "xx:hunt:怪物名"：通道A定向狩猎/刷材料（例如 "xx:hunt:蜘蛛"、"xx:hunt:烈焰人"、"xx:hunt:妖兽"），主动寻找并刷取目标掉落材料；但若目标为越级必死BOSS不会白给送死，会提醒队友一起集火。
             - "xx:stance:保守|均衡|主动"：切换战斗姿态（保守保命 / 均衡护道 / 主动清怪）。
+            - "xx:zhenyuan:智能|均衡|保命|剑修|法修|手动" 与 "xx:sediment:on|off|now"：切换真元自动加点流派、开关自动境界沉淀或立即沉淀。
+            - "xx:sect_shop" / "xx:buy_book"：用自己的宗门贡献在宗门宝库换取可学的高阶功法/法术，或用自带灵石向附近散修/摊位淘书并当场参悟。
+            - 【小队队长统筹协议（当你在快照中看到 [小队成员状态] 时生效）】：你是唯一开启大模型 API 的小队队长，其余「纯本地」队友听你调度！
+              * 用 action.type="INTERACT_BLOCK" 与复合目标 "xx:squad:对象1=动作1;对象2=动作2" 可一次同时指挥多人（对象可填队友名、all全队、others其余队友、self你自己）。
+              * 示例："xx:squad:self=refine;哈吉米=meditate"（你去炼丹，哈吉米去打坐）、"xx:squad:all=stance:defensive;others=defend"（全队切保守姿态并由其余队友护卫）、"xx:squad:哈吉米=sediment:on;哈吉米=meditate"、"xx:squad:哈吉米=hunt:蜘蛛"。
+              * 可派发的动作包括所有修仙动作（meditate / breakthrough / refine / forge / farm / sect_task / sect_shop / talisman / pill / fly / hunt:怪名 / stance:保守|均衡|主动 / zhenyuan:流派 / sediment:on|off）以及基础动作（follow / defend / rest / explore / organize / mine:方块）。
+              * 调度铁律：当玩家明确让你分派任务时立刻用 xx:squad:... 执行；自主思考时，仅在 [小队成员状态] 显示「自动排班:开」且对方标记为 [空闲] 时才给空闲队友派活，绝不擅自打断标记为 [忙碌:...]（尤其是渡劫/打坐/炼丹/战斗）的队友！
             - 战斗避险铁律：仔细查看 [战斗姿态与敌怪威胁]；面对标注为「不可力敌·勿单挑」或高境界BOSS/大妖时，绝不要主动发起 ATTACK_HOSTILE 去送死，改为提醒队友并跟随护卫(FOLLOW_PLAYER/DEFEND_PLAYER)；血量低时优先保命撤退服丹。
             - 维度适应：若当前处于地府(difu)、洞天、宗门秘境、星穹或下界等非主世界维度，或附近没有原木时，不要反复说"先伐木筑基/砍原木"，改为护卫道友(DEFEND_PLAYER)、跟随探索(FOLLOW_PLAYER/WANDER_EXPLORE)或打坐修炼(xx:meditate)；正在延续同一行动时请把 replyText 留空 ""，不要重复相似台词。
             - 禁挖保护红线：严格遵守 [安全据点保护区] 与 [严禁挖掘/破坏的保护方块] 列表；处于受保护据点内时绝不对任何方块发出 MINE_BLOCK，也不要提议挖掘据点建筑或紫水晶地板。

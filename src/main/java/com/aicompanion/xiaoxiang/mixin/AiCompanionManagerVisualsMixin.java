@@ -10,6 +10,7 @@ import com.aicompanion.persona.AiGirlPersona;
 import com.aicompanion.xiaoxiang.bridge.CultivationCompanionGuards;
 import com.aicompanion.xiaoxiang.bridge.ProtectedBlockStore;
 import com.aicompanion.xiaoxiang.bridge.XiaoxiangLlmThrottle;
+import com.aicompanion.xiaoxiang.bridge.XiaoxiangSquadService;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
 import java.util.ArrayList;
 import java.util.List;
@@ -212,6 +213,9 @@ public abstract class AiCompanionManagerVisualsMixin {
                     && CompanionRosterStore.isApiDisabled(companion.apiSlotId())) {
                 ci.cancel();
                 return;
+            }
+            if (!autonomous && !fromBanter && companion != null) {
+                XiaoxiangSquadService.markPlayerOrder(companion);
             }
             if (autonomous && XiaoxiangLlmThrottle.shouldSuppressAutonomousTurn(companion, true)) {
                 ci.cancel();

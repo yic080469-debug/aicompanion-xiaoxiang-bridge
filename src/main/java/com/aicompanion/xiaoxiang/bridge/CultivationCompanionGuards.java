@@ -587,6 +587,7 @@ public final class CultivationCompanionGuards {
         XiaoxiangActionHandler.clearBreakthroughCaches(id);
         XiaoxiangFlightAndSwordService.clearState(id);
         XiaoxiangCombatTactics.clearFor(id);
+        XiaoxiangSquadService.clearFor(id);
     }
 
     @SubscribeEvent
@@ -599,6 +600,7 @@ public final class CultivationCompanionGuards {
         CompanionStudyService.clearCache();
         XiaoxiangActionHandler.clearBreakthroughCaches(null);
         XiaoxiangCombatTactics.clearFor(null);
+        XiaoxiangSquadService.clearFor(null);
     }
 
     @SubscribeEvent
@@ -681,6 +683,9 @@ public final class CultivationCompanionGuards {
                     ServerPlayer sectOwner = resolveReadyOwner(server, aiPlayer.ownerId());
                     if (sectOwner != null) {
                         XiaoxiangFarmAndSectService.syncCompanionToOwnerSect(aiPlayer, sectOwner, false);
+                        if (aiPlayer.level() instanceof ServerLevel sl) {
+                            XiaoxiangSquadService.tickAutoSquadDispatch(aiPlayer, sl, sectOwner, nowTick);
+                        }
                     }
                 }
                 if (nowTick % 1800 == 0 && aiPlayer.level() instanceof ServerLevel sl) {

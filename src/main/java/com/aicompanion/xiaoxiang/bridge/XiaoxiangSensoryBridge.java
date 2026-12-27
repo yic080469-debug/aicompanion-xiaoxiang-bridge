@@ -141,6 +141,12 @@ public final class XiaoxiangSensoryBridge {
             lines.add(sanitize("[战斗姿态] " + stance.labelZh() + "（不主动招惹高危强敌/BOSS，残血自动开盾吃丹撤退）"));
         }
 
+        // 3D. API Squad Leader roster awareness (only injected for the active API leader when teammates exist)
+        String squadLine = XiaoxiangSquadService.buildSquadStatusLine(companion, serverLevel, zh);
+        if (!squadLine.isEmpty()) {
+            lines.add(sanitize(squadLine));
+        }
+
         // 4. Cultivation bag summary + matching alchemy recipe hints
         String supplyAndRecipes = summarizeSuppliesAndRecipes(serverLevel, companion, zh);
         if (!supplyAndRecipes.isEmpty()) {

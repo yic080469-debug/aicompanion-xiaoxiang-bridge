@@ -6,6 +6,7 @@ import com.aicompanion.entity.CompanionAgent;
 import com.aicompanion.llm.AiActionCommand;
 import com.aicompanion.xiaoxiang.inventory.CompanionEquipmentMenu;
 import com.aicompanion.xiaoxiang.roster.CompanionRosterService;
+import com.aicompanion.xiaoxiang.roster.CompanionRosterStore;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.xiaoxiang.cultivation.block.formation.DomeShellScheduler;
@@ -179,6 +180,22 @@ public final class XiaoxiangAiCommands {
                                 .then(Commands.argument("mode", StringArgumentType.greedyString()).executes(ctx ->
                                         dispatchXxAction(ctx.getSource().getPlayerOrException(),
                                                 "xx:sediment:" + StringArgumentType.getString(ctx, "mode").strip()))))
+                        .then(Commands.literal("squad")
+                                .executes(ctx -> inspectSquad(ctx.getSource().getPlayerOrException()))
+                                .then(Commands.literal("auto")
+                                        .executes(ctx -> toggleSquadAuto(ctx.getSource().getPlayerOrException(), "toggle"))
+                                        .then(Commands.argument("state", StringArgumentType.word()).executes(ctx ->
+                                                toggleSquadAuto(ctx.getSource().getPlayerOrException(),
+                                                        StringArgumentType.getString(ctx, "state")))))
+                                .then(Commands.literal("leader")
+                                        .executes(ctx -> setSquadLeader(ctx.getSource().getPlayerOrException(), "auto"))
+                                        .then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx ->
+                                                setSquadLeader(ctx.getSource().getPlayerOrException(),
+                                                        StringArgumentType.getString(ctx, "name")))))
+                                .then(Commands.literal("cmd")
+                                        .then(Commands.argument("expr", StringArgumentType.greedyString()).executes(ctx ->
+                                                dispatchSquadOrder(ctx.getSource().getPlayerOrException(),
+                                                        StringArgumentType.getString(ctx, "expr"))))))
                         .then(Commands.literal("task")
                                 .executes(ctx -> dispatchXxAction(ctx.getSource().getPlayerOrException(), "xx:sect_task"))
                                 .then(Commands.argument("arg", StringArgumentType.greedyString()).executes(ctx ->
@@ -267,6 +284,94 @@ public final class XiaoxiangAiCommands {
                                                         ctx.getSource().getPlayerOrException(),
                                                         StringArgumentType.getString(ctx, "target"))))))
         );
+    }
+
+    private static int inspectSquad(ServerPlayer player) {
+        String leaderSlot = XiaoxiangSquadService.resolveActiveLeaderSlotId(player.getServer(), player.getUUID());
+        boolean autoOn = XiaoxiangSquadService.isAutoDispatchEnabled();
+        List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        String leaderName = "无（请先给至少 1 位伙伴开启 API:开）";
+        for (CompanionAgent c : all) {
+            if (!leaderSlot.isBlank() && leaderSlot.equals(c.apiSlotId())) {
+                leaderName = c.asEntity().getName().getString() + " [" + leaderSlot + "]";
+                break;
+            }
+        }
+        player.sendSystemMessage(Component.literal(
+                "[小队指挥] 当前 API 队长：" + leaderName + " | 空闲自动排班：" + (autoOn ? "开" : "关")
+                        + "（用法：/xxai squad auto [on|off] | /xxai squad leader <名字|auto> | /xxai squad cmd 哈吉米=meditate）")
+                .withStyle(ChatFormatting.AQUA));
+        return 1;
+    }
+
+    private static int toggleSquadAuto(ServerPlayer player, String state) {
+        String s = state == null ? "" : state.strip().toLowerCase(Locale.ROOT);
+        boolean next;
+        if ("on".equals(s) || "true".equals(s)) {
+            XiaoxiangSquadService.setAutoDispatchEnabled(true);
+            next = true;
+        } else if ("off".equals(s) || "false".equals(s)) {
+            XiaoxiangSquadService.setAutoDispatchEnabled(false);
+            next = false;
+        } else {
+            next = XiaoxiangSquadService.toggleAutoDispatch();
+        }
+        player.sendSystemMessage(Component.literal(next
+                ? "[小队指挥] 已开启队长空闲自动排班（发呆的纯本地队员将自动被安排打坐/灵田/宗门任务/护卫）。"
+                : "[小队指挥] 已关闭队长空闲自动排班（仅在你下令时由队长调度）。")
+                .withStyle(next ? ChatFormatting.GREEN : ChatFormatting.YELLOW));
+        return 1;
+    }
+
+    private static int setSquadLeader(ServerPlayer player, String query) {
+        String clean = query == null ? "" : query.strip();
+        if (clean.isEmpty() || "auto".equalsIgnoreCase(clean)) {
+            CompanionRosterStore.setPinnedSquadLeaderSlot("");
+            String resolved = XiaoxiangSquadService.resolveActiveLeaderSlotId(player.getServer(), player.getUUID());
+            player.sendSystemMessage(Component.literal(
+                    "[小队指挥] 已恢复自动选举 API 队长（当前：" + (resolved.isBlank() ? "无" : resolved) + "）。")
+                    .withStyle(ChatFormatting.AQUA));
+            return 1;
+        }
+        String low = clean.toLowerCase(Locale.ROOT);
+        for (CompanionAgent c : CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID())) {
+            String name = c.asEntity().getName().getString();
+            String slot = c.apiSlotId();
+            if (slot != null && !slot.isBlank()
+                    && (name.toLowerCase(Locale.ROOT).contains(low) || slot.equalsIgnoreCase(clean))) {
+                if (CompanionRosterStore.isApiDisabled(slot)) {
+                    player.sendSystemMessage(Component.literal(
+                            "[小队指挥] 「" + name + "」当前是 API:关（纯本地模式），请先在人员管理中为她开启 API:开 再设为队长。")
+                            .withStyle(ChatFormatting.YELLOW));
+                    return 0;
+                }
+                CompanionRosterStore.setPinnedSquadLeaderSlot(slot);
+                player.sendSystemMessage(Component.literal(
+                        "[小队指挥] 已将「" + name + "」[" + slot + "] 指定为小队 API 队长！")
+                        .withStyle(ChatFormatting.GREEN));
+                return 1;
+            }
+        }
+        player.sendSystemMessage(Component.literal("[小队指挥] 未找到匹配的在线伙伴：" + clean).withStyle(ChatFormatting.YELLOW));
+        return 0;
+    }
+
+    private static int dispatchSquadOrder(ServerPlayer player, String expr) {
+        String leaderSlot = XiaoxiangSquadService.resolveActiveLeaderSlotId(player.getServer(), player.getUUID());
+        List<CompanionAgent> all = CultivationCompanionGuards.findAllOwnedCompanions(player.getServer(), player.getUUID());
+        if (all.isEmpty()) {
+            player.sendSystemMessage(Component.literal("[小队指挥] 当前没有在线伙伴。").withStyle(ChatFormatting.YELLOW));
+            return 0;
+        }
+        CompanionAgent leader = all.get(0);
+        for (CompanionAgent c : all) {
+            if (!leaderSlot.isBlank() && leaderSlot.equals(c.apiSlotId())) {
+                leader = c;
+                break;
+            }
+        }
+        leader.assign(AiActionCommand.target(AiActionCommand.ActionType.INTERACT_BLOCK, "xx:squad:" + expr.strip()));
+        return 1;
     }
 
     private static int dispatchXxAction(ServerPlayer player, String target) {

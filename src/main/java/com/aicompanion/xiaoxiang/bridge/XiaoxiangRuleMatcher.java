@@ -36,6 +36,24 @@ public final class XiaoxiangRuleMatcher {
                     errorSummary);
         }
 
+        // 0B. Squad Leader Auto-Schedule Toggle & Direct Squad / Named Delegation (works offline too!)
+        if (containsAny(input, List.of("关闭自动排班", "关掉自动排班", "停止自动排班", "别自动排班", "disable auto schedule"))) {
+            return decision(
+                    AiLocale.tr(zh, "明白，已关闭队长空闲自动排班，以后只在你吩咐时才调度队友！", "Squad auto-scheduling disabled!"),
+                    "xx:squad_auto:off",
+                    errorSummary);
+        }
+        if (containsAny(input, List.of("开启自动排班", "打开自动排班", "启用自动排班", "自动排班", "enable auto schedule"))) {
+            return decision(
+                    AiLocale.tr(zh, "好！已开启队长空闲自动排班，我会帮发呆的队友安排打坐/灵田/宗门任务/护卫！", "Squad auto-scheduling enabled!"),
+                    "xx:squad_auto:on",
+                    errorSummary);
+        }
+        AiDecision squadMatch = matchSquadDelegation(input, errorSummary, zh);
+        if (squadMatch != null) {
+            return squadMatch;
+        }
+
         // 1. Stop meditation explicitly
         if (containsAny(input, List.of(
                 "停止打坐", "结束打坐", "退出打坐", "别打坐", "不要打坐", "停止修炼", "别修炼", "结束修炼",
@@ -376,6 +394,94 @@ public final class XiaoxiangRuleMatcher {
         }
 
         return null;
+    }
+
+    private static AiDecision matchSquadDelegation(String input, String errorSummary, boolean zh) {
+        // Group orders: "全队打坐", "大家去打坐", "全队护卫", "全队跟随", "全队保守", "全队开沉淀", "全队淘书"
+        String groupPrefix = null;
+        for (String p : List.of("全队", "全体", "大家都", "大家去", "大家", "所有人都", "所有人去", "所有人", "队友们")) {
+            if (input.startsWith(p) || input.contains("让" + p)) {
+                groupPrefix = p;
+                break;
+            }
+        }
+        if (groupPrefix != null) {
+            int idx = input.indexOf(groupPrefix);
+            String tail = input.substring(idx + groupPrefix.length()).strip();
+            String sub = parseNaturalSubOrder(tail);
+            if (!sub.isEmpty()) {
+                return decision(
+                        AiLocale.tr(zh, "明白！我这就传达给全队执行！", "Relaying that order to the whole squad!"),
+                        "xx:squad:all=" + sub,
+                        errorSummary);
+            }
+        }
+
+        // Named delegation: "让哈吉米去打坐", "叫哈吉米护卫", "派哈吉米收灵草"
+        for (String lead : List.of("让", "叫", "派", "安排")) {
+            int idx = input.indexOf(lead);
+            if (idx < 0 || idx > 6) {
+                continue;
+            }
+            String rest = input.substring(idx + lead.length()).strip();
+            if (rest.length() < 3) {
+                continue;
+            }
+            for (String splitter : List.of("去", "开始", "切换", "切", "打开", "开启", "关闭", "帮忙", "帮我")) {
+                int sIdx = rest.indexOf(splitter);
+                if (sIdx >= 1 && sIdx <= 10) {
+                    String targetName = rest.substring(0, sIdx).strip();
+                    String actionPart = rest.substring(sIdx).strip();
+                    if (targetName.isEmpty() || targetName.equals("我") || targetName.equals("你")) {
+                        continue;
+                    }
+                    String sub = parseNaturalSubOrder(actionPart);
+                    if (!sub.isEmpty()) {
+                        return decision(
+                                AiLocale.tr(zh, "好，我这就安排「" + targetName + "」去执行！",
+                                        "Assigning " + targetName + " right away!"),
+                                "xx:squad:" + targetName + "=" + sub,
+                                errorSummary);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String parseNaturalSubOrder(String tail) {
+        if (tail == null || tail.isBlank()) {
+            return "";
+        }
+        if (containsAny(tail, List.of("停止打坐", "别打坐", "起身", "收功"))) return "meditate:stop";
+        if (containsAny(tail, List.of("打坐", "修炼", "蒲团"))) return "meditate";
+        if (containsAny(tail, List.of("突破", "渡劫", "破境"))) return "breakthrough";
+        if (containsAny(tail, List.of("炼丹"))) return "refine";
+        if (containsAny(tail, List.of("炼器"))) return "forge";
+        if (containsAny(tail, List.of("灵草", "灵田", "灵植"))) return "farm";
+        if (containsAny(tail, List.of("宗门淘书", "宗门换功法"))) return "sect_shop";
+        if (containsAny(tail, List.of("宗门任务", "任务板"))) return "sect_task";
+        if (containsAny(tail, List.of("画符"))) return "talisman";
+        if (containsAny(tail, List.of("服丹", "吃丹", "嗑丹"))) return "pill";
+        if (containsAny(tail, List.of("护卫", "保护"))) return "defend";
+        if (containsAny(tail, List.of("跟随", "过来", "集合"))) return "follow";
+        if (containsAny(tail, List.of("待命", "休息"))) return "rest";
+        if (containsAny(tail, List.of("整理箱子"))) return "organize";
+        if (containsAny(tail, List.of("保守"))) return "stance:defensive";
+        if (containsAny(tail, List.of("主动清怪", "主动姿态"))) return "stance:aggressive";
+        if (containsAny(tail, List.of("均衡姿态", "均衡护道"))) return "stance:balanced";
+        if (containsAny(tail, List.of("关闭沉淀", "关沉淀"))) return "sediment:off";
+        if (containsAny(tail, List.of("开沉淀", "开启沉淀", "自动沉淀"))) return "sediment:on";
+        if (containsAny(tail, List.of("沉淀"))) return "sediment:now";
+        if (containsAny(tail, List.of("穿装", "换装"))) return "equip";
+        if (containsAny(tail, List.of("参悟", "学功法"))) return "study";
+        if (tail.contains("刷") && !tail.contains("好感")) {
+            String mob = extractAfter(tail, List.of("去刷", "刷点", "刷"));
+            if (!mob.isEmpty()) {
+                return "hunt:" + mob;
+            }
+        }
+        return "";
     }
 
     private static AiDecision decision(String reply, String target, String errorSummary) {
